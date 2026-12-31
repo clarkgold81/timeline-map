@@ -114,7 +114,9 @@
     playing: false,
     moveSec: 1.0,         // v17: 호환용 별칭 (= daySec)
     daySec: 1.0,          // v17: 하루당 표시 시간(초) — 0.1~10.0, 기본 1.0 (dayTenths / 10)
-    speed: 2,             // v17: 카메라 프로파일용 파생 배율 = 2 / daySec
+    speedMode: 'day',     // v19: 'day' = 하루당 | 'km' = km당(1km당 표시 시간)
+    kmSec: 0.10,          // v19: 1km당 표시 시간(초) — 0.05~2.00, 기본 0.10 (kmTwentieths / 20)
+    speed: 2,             // v17: 카메라 프로파일용 파생 배율 = 2 / daySec (km 모드는 이동 1건 평균 시간에서 파생)
     moves: [],            // v18: 현재 기간의 실제 이동(Trip) 시퀀스 (하루 거리 비례 분배 dur)
     playDays: [],         // v17: 이동이 1건 이상 있는 활성 날짜 그룹 [{key,dateMs,moves,dur,start,index}]
     playEndT: 0,          // v17: 마지막 이동 종료 시각(최대 T1) — 완료 프레임에서 전체 동선 보장
@@ -159,7 +161,7 @@
   }
 
   // ---------- v17: 하루당 표시 시간(초) — 0.1초 스테퍼 (0.1 ~ 10.0초, 기본 1.0초) ----------
-  // 선택 기간의 이동을 로컬 날짜별로 묶고, 일반 이동은 하루 daySec을 거리 비례로 배분한다(거리 합 0이면 균등).
+  // 선택 기간의 이동을 로컬 날짜별로 묶고, 하루당 모드는 하루 daySec을 거리 비례로, km당 모드는 1km당 kmSec으로 배분한다.
   // 부동소수점 오차 없이 정수 텐스(0.1초 = 1) 단위로 계산하고, 저장 키는 v17 전용 키를 쓴다.
   var DAY_SEC_KEY = 'timeline-map.day.sec.v17';
   var DAY_TENTHS_MIN = 1;    // 0.1초
@@ -175,6 +177,31 @@
         if (isFinite(v) && v > 0) {
           var t = clampDayTenths(Math.round(v * 10));
           dayTenths = t; state.daySec = t / 10; state.moveSec = state.daySec; state.speed = 2 / state.daySec;
+        }
+      }
+    } catch (e) {}
+  })();
+
+  // ---------- v19: km당 모드 — 1km당 표시 시간(초), 0.05초 스테퍼 (0.05 ~ 2.00초, 기본 0.10초) ----------
+  // 부동소수점 오차 없이 정수 이십분의 일(0.05초 = 1) 단위로 계산한다.
+  // 모드(day|km)와 km당 초는 각각 전용 localStorage 키에 저장한다(하루당 값은 v17 키 그대로).
+  var SPEED_MODE_KEY = 'timeline-map.speed.mode.v19';
+  var KM_SEC_KEY = 'timeline-map.km.sec.v19';
+  var KM_TWENTIETHS_MIN = 1;     // 0.05초
+  var KM_TWENTIETHS_MAX = 40;    // 2.00초
+  var KM_TWENTIETHS_DEFAULT = 2; // 0.10초
+  var kmTwentieths = KM_TWENTIETHS_DEFAULT;
+  function clampKmTwentieths(t) { return Math.max(KM_TWENTIETHS_MIN, Math.min(KM_TWENTIETHS_MAX, Math.round(t))); }
+  (function loadSpeedPrefsV19() {
+    try {
+      var m = window.localStorage.getItem(SPEED_MODE_KEY);
+      if (m === 'km' || m === 'day') state.speedMode = m;
+      var raw = window.localStorage.getItem(KM_SEC_KEY);
+      if (raw !== null && raw !== '') {
+        var v = parseFloat(raw);
+        if (isFinite(v) && v > 0) {
+          kmTwentieths = clampKmTwentieths(Math.round(v * 20));
+          state.kmSec = kmTwentieths / 20;
         }
       }
     } catch (e) {}
@@ -204,7 +231,7 @@
   var app, dropzone, fileInput, photoInput, photoFolderInput, photoJsonInput, loadProgress, loadBarFill, loadText, photoInfo, uploadNote;
   var dataBadge, statGrid, periodLabel, modeBars, monthBars, topPlaces, topPlacesMode, btnHomeExclude, dayList, dayCount, legend, sidebar;
   var hudDate, hudTime, hudMode, hudPlace, hudKm, hudMove, timeLabel, scrubber, progLabel, speedHint;
-  var speedValue, secDown, secUp;
+  var speedValue, secDown, secUp, speedModeBtns;
   var btnPlay, btnAll, monthSel, daySel, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos, zoomSel;
 
   // ---------- map globals ----------
@@ -1163,13 +1190,25 @@
   // =====================================================================
   // Time / playback
   // =====================================================================
-  // ---- v18: 하루 거리 비례 분할(day-split) 재생 타임라인 ----
+  // ---- v19: 하루당 / km당 모드 재생 타임라인 ----
   // 선택 기간의 실제 activity를 로컬 날짜(YYYY-MM-DD)별로 묶어 이동이 1건 이상 있는 날(active days)만 시간순 정렬한다.
-  // 일반 이동(!long)은 하루 daySec을 이동 거리(a.dist, km) 비율로 나눠 갖는다 — 1.0초/일이면 0.5km≈50ms · 9.5km≈950ms, 합계 = 정확히 daySec.
-  // 거리 합이 0인 예외일은 기존처럼 균등 분할(daySec ÷ normalCount), 거리 0km 이동은 0ms로 건너뛴다.
-  // 나라 이동(비행·≥500km, long)은 로컬 이동의 daySec을 잡아먹지 않게 별도로 max(daySec ÷ K, 3.0)초를 보장한다.
+  // mode === 'day' (하루당): 그날의 모든 이동을 거리(a.dist, km) 비율로 나눠 갖는다 — dur_i = daySec × (dist_i ÷ Σdist).
+  //   예: 하루당 1.0초 · 0.5km 도보 + 9.5km 지하철 → 50ms + 950ms = 1,000ms.
+  //   거리 합이 0인 예외일은 균등 분할(daySec ÷ K), 거리 0km 이동은 0ms로 건너뛴다.
+  //   v19부터 나라 이동(비행·≥500km)도 예외가 아니다 — 최소 3.0초 강제 없이 같은 공식으로 계산하므로
+  //   모든 활성일의 하루 합계는 예외 없이 정확히 daySec다.
+  // mode === 'km' (km당): 모든 이동이 dur = dist(km) × kmSec × 1000 — 이동 종류와 무관하게 같은 공식이다.
   // 하루 안의 빈 체류 시간과 이동이 0건인 날짜는 재생 목록에 없으므로 자연스럽게 건너뛴다.
-  var LONG_MOVE_MIN_SEC = 3.0;
+  // v19: 카메라 프로파일용 파생 배율 — 하루당 모드는 2/daySec(v17 그대로),
+  // km당 모드는 환산한 '하루 평균 재생 시간'(totalPlay ÷ 활성 날짜 수)에서 같은 공식으로 파생한다 —
+  // 예: 실제 파일 km당 0.10초 → 하루 평균 약 1.52초 → 배율 1.32 (하루당 1.0초의 배율 2와 같은 줌 단계).
+  function syncDerivedSpeed(kmMode) {
+    if (!kmMode) { state.speed = 2 / state.daySec; return; }
+    var nd = state.playDays ? state.playDays.length : 0;
+    var avgDaySec = (nd && state.totalPlay > 0) ? (state.totalPlay / nd) / 1000 : 1;
+    if (!isFinite(avgDaySec) || avgDaySec < 0.25) avgDaySec = 0.25;
+    state.speed = 2 / avgDaySec;
+  }
   function buildMoves() {
     var d = state.data, dom = state.domain, list = [], days = [], byKey = {}, i;
     state.moves = list; state.playDays = days; state.totalPlay = 0; state.playEndT = 0;
@@ -1186,30 +1225,31 @@
       dm.moves.push({ a: a, T0: T0, T1: T1, long: isLongMove(a), dayKey: key });
     }
     days.sort(function (p, q) { return p.key < q.key ? -1 : p.key > q.key ? 1 : 0; });
-    var c = 0, moveIdx = 0, daySecMs = state.daySec * 1000;
+    var c = 0, moveIdx = 0;
+    var kmMode = state.speedMode === 'km';
+    var daySecMs = state.daySec * 1000;
+    var kmSecMs = state.kmSec * 1000;
     for (var di = 0; di < days.length; di++) {
       var day = days[di];
       day.index = di; day.start = c; day.dur = 0;
       var K = day.moves.length;
-      var perDur = K > 0 ? daySecMs / K : 0; // 나라 이동(비행·≥500km) 최소 보장 계산용 — v17의 max(daySec÷K, 3.0) 유지
-      // v18: 일반 이동끼리 나눌 daySec 배분 — 거리 합(a.dist, km) 기준 비례, 합이 0이면 균등 분할
-      var sumDist = 0, normalCount = 0, kk;
+      // v19: 그날의 모든 이동(나라 이동 포함)의 거리 합을 구한다 — 하루당 모드의 거리 비례 배분 기준
+      var sumDist = 0, kk;
       for (kk = 0; kk < K; kk++) {
         var mn = day.moves[kk];
-        if (mn.long) continue;
-        normalCount++;
         var dk = mn.a ? mn.a.dist : 0;
         if (isFinite(dk) && dk > 0) sumDist += dk;
       }
-      day.sumDist = sumDist; day.normalCount = normalCount;
-      var evenDur = normalCount > 0 ? daySecMs / normalCount : 0; // 거리 합 0인 예외일용 균등 분할
+      day.sumDist = sumDist; day.normalCount = K;
+      var evenDur = K > 0 ? daySecMs / K : 0; // 거리 합 0인 예외일용 균등 분할
       for (var k = 0; k < K; k++) {
         var mv = day.moves[k];
-        if (mv.long) {
-          mv.dur = Math.max(perDur, LONG_MOVE_MIN_SEC * 1000);
+        var dmKm = mv.a ? mv.a.dist : 0;
+        var validKm = isFinite(dmKm) && dmKm > 0;
+        if (kmMode) {
+          mv.dur = validKm ? dmKm * kmSecMs : 0; // v19: km당 — 이동 종류와 무관하게 거리(km) × 1km당 초
         } else if (sumDist > 0) {
-          var dmKm = mv.a ? mv.a.dist : 0;
-          mv.dur = (isFinite(dmKm) && dmKm > 0) ? daySecMs * (dmKm / sumDist) : 0; // 0km 이동은 0ms로 즉시 스킵
+          mv.dur = validKm ? daySecMs * (dmKm / sumDist) : 0; // v19: 하루당 — 나라 이동까지 포함해 거리 비례(합계 = daySec)
         } else {
           mv.dur = evenDur;
         }
@@ -1224,6 +1264,7 @@
       if (day.dur > 0) for (var k2 = 0; k2 < K; k2++) day.moves[k2].dayDur = day.dur;
     }
     state.totalPlay = c;
+    syncDerivedSpeed(kmMode);
     syncPlayButton();
   }
   // 현재 재생 위치(playPos)에서 이동 인덱스·이동 내 진행률(0~1)·하루 인덱스·하루 내 진행률을 꺼낸다
@@ -1439,8 +1480,8 @@
     }
     if (!opts.silent) scheduleDraw();
   }
-  // 나라 간 이동 = 비행(FLYING/IN_FLIGHT) 또는 500km 이상 장거리 세그먼트.
-  // v13: 이동 시퀀스 재생에서 나라 이동은 최소 3.0초(max(moveSec, 3.0)) 동안 천천히 보여 준다.
+  // 나라 간 이동 = 비행(FLYING/IN_FLIGHT) 또는 500km 이상 장거리 세그먼트(분류용).
+  // v19: 재생 시간에서 이 분류에 따른 예외는 없다 — 최소 3.0초 강제를 제거하고 모든 이동을 같은 공식으로 계산한다.
   var LONG_MOVE_KM = 500;
   function isLongMove(a) {
     return !!(a && a.t1 > a.t0 && (a.mode === 'flight' || (a.dist || 0) >= LONG_MOVE_KM));
@@ -1654,10 +1695,25 @@
     var cols = monthBars.querySelectorAll('.month-col');
     for (var i = 0; i < cols.length; i++) cols[i].setAttribute('aria-pressed', (p.mode === 'month' && cols[i].getAttribute('data-month') === p.month) ? 'true' : 'false');
   }
+  // v19: 예상 총 재생 시간을 M:SS / MM:SS 형식으로 (예: 05:15)
+  function fmtClock(totalMs) {
+    var s = Math.round((totalMs || 0) / 1000);
+    if (!isFinite(s) || s < 0) s = 0;
+    var m = Math.floor(s / 60), ss = s % 60;
+    return (m < 10 ? '0' + m : '' + m) + ':' + (ss < 10 ? '0' + ss : '' + ss);
+  }
+  function kmSecText() { return (kmTwentieths / 20).toFixed(2); }
   function updateSpeedHint() {
-    // v18: 하루당 표시 시간(초) — 일반 이동은 거리 비례 분배, 나라 이동(비행·≥500km)은 최소 3.0초
-    if (!state.moves || !state.moves.length) { speedHint.textContent = state.data ? '이동 기록 없음' : '하루 ' + state.daySec.toFixed(1) + '초 (거리 비례)'; return; }
-    speedHint.textContent = '하루 ' + state.daySec.toFixed(1) + '초 (거리 비례)';
+    // v19: 하루당 `하루 1.0초 (거리 비례)` · km당 `1km당 0.10초 (예상 총 05:15)`
+    var km = state.speedMode === 'km';
+    if (!state.moves || !state.moves.length) {
+      if (!state.data) speedHint.textContent = km ? '1km당 ' + kmSecText() + '초 (예상 총 00:00)' : '하루 ' + state.daySec.toFixed(1) + '초 (거리 비례)';
+      else speedHint.textContent = '이동 기록 없음';
+      return;
+    }
+    speedHint.textContent = km
+      ? '1km당 ' + kmSecText() + '초 (예상 총 ' + fmtClock(state.totalPlay) + ')'
+      : '하루 ' + state.daySec.toFixed(1) + '초 (거리 비례)';
   }
   function syncPlayButton() {
     if (!btnPlay) return;
@@ -1666,23 +1722,33 @@
     btnPlay.title = n ? '재생 / 일시정지 (Space)' : '이 기간에는 이동 기록이 없어요';
     if (!n && state.playing) stopPlayback();
   }
-  // v17: 스테퍼 표시값(항상 소수 1자리 + '초')과 한계값 버튼 비활성 상태를 반영
+  // v19: 스테퍼 표시값·한계값 비활성·모드 토글 상태·aria 라벨을 현재 모드에 맞게 반영
   function updateSpeedButtons() {
-    if (speedValue) speedValue.textContent = state.daySec.toFixed(1) + '초';
-    if (secDown) secDown.disabled = dayTenths <= DAY_TENTHS_MIN;
-    if (secUp) secUp.disabled = dayTenths >= DAY_TENTHS_MAX;
+    var km = state.speedMode === 'km';
+    if (speedValue) speedValue.textContent = km ? kmSecText() + '초' : state.daySec.toFixed(1) + '초';
+    var stepTxt = km ? 'km당 시간 0.05초' : '하루당 시간 0.1초';
+    if (secDown) {
+      secDown.disabled = km ? kmTwentieths <= KM_TWENTIETHS_MIN : dayTenths <= DAY_TENTHS_MIN;
+      secDown.setAttribute('aria-label', stepTxt + ' 줄이기');
+      secDown.title = stepTxt + ' 줄이기 (꾹 누르면 연속)';
+    }
+    if (secUp) {
+      secUp.disabled = km ? kmTwentieths >= KM_TWENTIETHS_MAX : dayTenths >= DAY_TENTHS_MAX;
+      secUp.setAttribute('aria-label', stepTxt + ' 늘리기');
+      secUp.title = stepTxt + ' 늘리기 (꾹 누르면 연속)';
+    }
+    if (speedModeBtns) {
+      for (var i = 0; i < speedModeBtns.length; i++) {
+        var b = speedModeBtns[i];
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-speed-mode')).toLowerCase() === state.speedMode ? 'true' : 'false');
+      }
+    }
     var grp = document.querySelector('.ctrl-group.speed');
-    if (grp) grp.setAttribute('aria-label', '재생 속도 — 하루당 ' + state.daySec.toFixed(1) + '초');
+    if (grp) grp.setAttribute('aria-label', '재생 속도 — ' + (km ? 'km당 ' + kmSecText() + '초' : '하루당 ' + state.daySec.toFixed(1) + '초'));
   }
-  // v18: 정수 텐스(1~100)를 적용 — 현재 이동·진행률을 유지한 채 하루 거리 비례 분배 dur를 다시 계산한다
-  function applyDayTenths(t) {
-    t = clampDayTenths(t);
-    dayTenths = t;
-    var sec = t / 10;
+  // v19: 속도(모드·값) 변경 공통 — 현재 이동·진행률을 유지한 채 dur를 다시 계산한다
+  function reapplySpeedDurations() {
     var ps = playState();
-    state.daySec = sec;
-    state.moveSec = sec; // 호환용 별칭
-    state.speed = 2 / sec; // 카메라 프로파일용 파생 배율
     buildMoves();
     if (state.moves.length && ps.i >= 0) {
       var m = state.moves[Math.min(ps.i, state.moves.length - 1)];
@@ -1691,10 +1757,20 @@
       if (state.playPos >= state.totalPlay - 0.0001 && state.playEndT > state.t) state.t = state.playEndT;
     } else { state.playPos = 0; }
     camTargetZ = null;
-    try { window.localStorage.setItem(DAY_SEC_KEY, String(sec)); } catch (e) {}
     updateSpeedButtons();
     updateSpeedHint();
     updateTimeUI();
+  }
+  // v18: 정수 텐스(1~100)를 적용 — 현재 이동·진행률을 유지한 채 하루 거리 비례 분배 dur를 다시 계산한다
+  function applyDayTenths(t) {
+    t = clampDayTenths(t);
+    dayTenths = t;
+    var sec = t / 10;
+    state.daySec = sec;
+    state.moveSec = sec; // 호환용 별칭
+    if (state.speedMode !== 'km') state.speed = 2 / sec; // 카메라 프로파일용 파생 배율
+    try { window.localStorage.setItem(DAY_SEC_KEY, String(sec)); } catch (e) {}
+    reapplySpeedDurations();
   }
   // v17: 초 단위 값(예: 1, 0.7)을 0.1초 단위로 반올림해 적용 (기존 호출·테스트 훅 호환)
   function setDaySec(sec) {
@@ -1709,6 +1785,39 @@
     if (next === dayTenths) return false;
     applyDayTenths(next);
     return true;
+  }
+  // v19: km당 값(정수 이십분의 일, 0.05초 단위) 적용
+  function applyKmTwentieths(t) {
+    t = clampKmTwentieths(t);
+    kmTwentieths = t;
+    state.kmSec = t / 20;
+    try { window.localStorage.setItem(KM_SEC_KEY, String(state.kmSec)); } catch (e) {}
+    reapplySpeedDurations();
+  }
+  function setKmSec(sec) {
+    var v = parseFloat(sec);
+    if (!isFinite(v)) v = KM_TWENTIETHS_DEFAULT / 20;
+    applyKmTwentieths(Math.round(v * 20));
+  }
+  // v19: 스테퍼 한 번에 0.05초씩 증감. 한계값이면 false
+  function stepKmSec(dir) {
+    var d = dir > 0 ? 1 : dir < 0 ? -1 : 0;
+    var next = clampKmTwentieths(kmTwentieths + d);
+    if (next === kmTwentieths) return false;
+    applyKmTwentieths(next);
+    return true;
+  }
+  // v19: 현재 모드에 맞는 스테퍼 증감
+  function stepSpeed(dir) { return state.speedMode === 'km' ? stepKmSec(dir) : stepDaySec(dir); }
+  // v19: 하루당 ↔ km당 모드 전환 — 모드는 localStorage에 저장하고 현재 위치를 유지한 채 다시 계산한다
+  function setSpeedMode(mode) {
+    var next = mode === 'km' ? 'km' : 'day';
+    if (state.speedMode === next) { updateSpeedButtons(); updateSpeedHint(); return; }
+    state.speedMode = next;
+    state.moveSec = state.daySec; // 호환용 별칭 유지
+    if (next !== 'km') state.speed = 2 / state.daySec;
+    try { window.localStorage.setItem(SPEED_MODE_KEY, next); } catch (e) {}
+    reapplySpeedDurations();
   }
   var setMoveSec = setDaySec;     // v14 테스트 훅 호환
   var stepMoveSec = stepDaySec;   // v14 테스트 훅 호환
@@ -1744,10 +1853,10 @@
         press.delayTimer = 0;
         if (stepPress !== press) return;
         press.longFired = true;
-        if (!stepDaySec(dir)) { stopStepPress(); return; }
+        if (!stepSpeed(dir)) { stopStepPress(); return; }
         press.repeatTimer = setInterval(function () {
           if (stepPress !== press) return;
-          if (!stepDaySec(dir) || btn.disabled) stopStepPress(); // 한계값 도달 시 반복 정지
+          if (!stepSpeed(dir) || btn.disabled) stopStepPress(); // 한계값 도달 시 반복 정지
         }, STEP_REPEAT_MS);
       }, STEP_LONG_DELAY_MS);
     });
@@ -1760,7 +1869,7 @@
         e.preventDefault();
         return;
       }
-      stepDaySec(dir);
+      stepSpeed(dir);
     });
   }
 
@@ -3126,8 +3235,16 @@
       updateTimeUI(); scheduleDraw();
     });
 
-    // ----- speed (v17: 하루당 0.1초 업/다운 스테퍼) -----
+    // ----- speed (v19: 하루당 | km당 모드 토글 + 0.1초/0.05초 업/다운 스테퍼) -----
     speedValue = $('secValue'); secDown = $('secDown'); secUp = $('secUp');
+    speedModeBtns = document.querySelectorAll('.speed-mode-btn[data-speed-mode]');
+    for (var smi = 0; smi < speedModeBtns.length; smi++) {
+      (function (btn) {
+        btn.addEventListener('click', function () {
+          setSpeedMode(btn.getAttribute('data-speed-mode'));
+        });
+      })(speedModeBtns[smi]);
+    }
     bindStepButton(secDown, -1);
     bindStepButton(secUp, 1);
     window.addEventListener('pointerup', releaseStepPress);
@@ -3230,6 +3347,8 @@
       period: { mode: state.period.mode, month: state.period.month, day: state.period.day },
       domain: [state.domain.t0, state.domain.t1], t: state.t, playing: state.playing, speed: state.speed, follow: state.follow,
       moveSec: state.moveSec, daySec: state.daySec, dayTenths: dayTenths,
+      speedMode: state.speedMode, kmSec: state.kmSec, kmTwentieths: kmTwentieths,
+      speedModeText: document.getElementById('secValue') ? document.getElementById('secValue').textContent : '',
       moveIdx: ps0.i, moveFrac: Math.round(ps0.frac * 1000) / 1000, moveCount: state.moves ? state.moves.length : 0,
       dayIdx: ps0.dayIdx, dayFrac: Math.round(ps0.dayFrac * 1000) / 1000, inDay: ps0.inDay, dayK: ps0.dayK,
       playDayCount: state.playDays ? state.playDays.length : 0,
@@ -3272,6 +3391,9 @@
     stepMoveSec: stepMoveSec,
     setDaySec: setDaySec,
     stepDaySec: stepDaySec,
+    setSpeedMode: setSpeedMode,
+    setKmSec: setKmSec,
+    stepKmSec: stepKmSec,
     cancelOutro: function () { if (state.outro) stopPlayback(); },
     setTime: function (t) { seekToTime(t); updateTimeUI(); drawCanvas(); },
     setZoomMult: applyZoomMult,

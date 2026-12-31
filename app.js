@@ -212,7 +212,7 @@
   // v22: 공유 이미지 카드 / 15초 릴스 DOM
   var shareCardEl, shareImgEl, shareVideoEl, shareLoadingEl, shareStatusEl;
   var btnShareImg, btnShareClose, btnShareNative, btnShareSave, btnShareReplay;
-  var btnReel, btnReelCancel, reelProgressEl, reelBarFillEl, reelTextEl, reelDoneEl, reelSizeEl, btnReelShare, btnReelSave, btnReelBackImg, reelNoteEl;
+  var btnReel, btnReelCancel, reelProgressEl, reelBarFillEl, reelTextEl, reelDoneEl, reelSizeEl, btnReelShare, btnReelSave, btnReelBackImg, reelNoteEl, reelNoticeEl;
 
   // ---------- map globals ----------
   var map = null, canvas = null, cctx = null, canvasW = 0, canvasH = 0, canvasDpr = 0;
@@ -2981,7 +2981,15 @@
   var SHARE_STATS_Y = 1314, SHARE_STATS_H = 224;
   var SHARE_TOP_Y = 1570, SHARE_TOP_H = 250;
   var REEL_MS = 15000, REEL_PLAY_MS = 11000, REEL_ZOOM_MS = 13000, REEL_FPS = 30;
-  var REEL_MIMES = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  // v23: WebM(vp9→vp8→webm) 우선 → 최후에 MP4. Android Chrome은 video/mp4;codecs=avc1을
+  // '지원'한다고 보고하면서도 stop()/onstop이 지연·누락되거나 잘린/0바이트 파일을 내는 사례가 있어
+  // WebM을 먼저 쓰고, 실패하면 다음 후보로 자동 폴백한다(WebM 미지원 iOS Safari는 자동으로 MP4 선택).
+  var REEL_MIMES = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4;codecs=avc1', 'video/mp4'];
+  var REEL_VIDEO_BPS = 8000000;
+  var REEL_TIMESLICE_MS = 250;      // 250ms마다 청크 수집 — stop()이 안 와도 조각이 남는다
+  var REEL_SAFETY_MS = 800;         // 15초 도달 후 이 시간이 지나면 무조건 stop() (타이머가 밀려도)
+  var REEL_STOP_WATCHDOG_MS = 2500; // stop() 후 이 시간 안에 onstop이 안 오면 requestData()
+  var REEL_STOP_HARD_MS = 1800;     // requestData() 후에도 onstop이 없으면 남은 청크로 강제 완료/폴백
 
   var shareState = {
     open: false, key: '', model: null, blob: null, url: '', canvas: null, cardKey: '',
@@ -2990,7 +2998,10 @@
   var shareTileBg = { key: '', canvas: null, usedTiles: false, tileCount: 0 };
   var reel = {
     status: 'idle', progress: 0, blob: null, url: '', mime: '', type: '', ext: 'webm', size: 0,
-    cancel: false, timer: 0, rec: null, stream: null, frames: 0, startedAt: 0, error: '', chunks: [], rs: null
+    cancel: false, timer: 0, rec: null, stream: null, frames: 0, startedAt: 0, error: '', chunks: [], rs: null,
+    // v23: 후보 코덱 순회·폴백·워치독·Wake Lock 추적
+    stage: '', candidates: [], attemptIdx: -1, attempt: null, attempts: [], wakeLock: null,
+    stopTimer: 0, hardTimer: 0, safetyTimer: 0, retryTimer: 0, model: null, canvas: null, ctx: null, assets: null
   };
 
   function fmtYmdDot(ms) { var d = new Date(ms); return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()); }
@@ -3716,13 +3727,39 @@
       '이 브라우저에서는 공유 시트를 지원하지 않아 PNG로 저장했어요');
   }
 
-  // ---------- 15초 요약 릴스 ----------
-  function pickReelMime() {
-    if (typeof MediaRecorder === 'undefined') return '';
+  // ---------- 15초 요약 릴스 (v23) ----------
+  // v23에서 고친 것:
+  //  1) Android Chrome은 video/mp4;codecs=avc1을 '지원'한다고 보고하면서도 stop()/onstop이
+  //     지연·누락되거나 잘린/0바이트 파일을 내는 사례가 있어, WebM(vp9→vp8→webm)을 먼저 쓰고
+  //     실패하면 다음 후보(최후 video/mp4)로 자동 폴백한다(WebM 미지원 iOS Safari는 자동으로 MP4 선택).
+  //  2) start(250) 타임슬라이스로 250ms마다 청크를 모으고, stop() 후 2.5초 안에 onstop이 오지
+  //     않으면 requestData() → 그래도 안 오면 남은 청크로 강제 완료, 청크가 없으면 다음 후보 폴백.
+  //  3) 진행률은 프레임 수가 아니라 실제 경과 시간(performance.now() - startedAt) 기준 —
+  //     저사양 기기에서 프레임이 느려도 정확히 15초에 100%. 별도 절대 타이머(15.8초)가
+  //     setTimeout이 밀려도 무조건 stop()을 호출한다.
+  //  4) onerror·빈 파일·stop 무응답 모두 배너(reelNotice)에 사유를 표시하고 조용히 멈추지 않는다.
+  //  5) 생성 15초 동안 Screen Wake Lock으로 화면 꺼짐·백그라운드 스로틀을 막는다.
+  //  6) '릴스 저장'은 진짜 <a href="blob:..." download="timeline-recap.webm"> 링크 —
+  //     모바일 크롬에서도 사용자 직접 탭으로 저장된다(JS 합성 클릭 의존 제거).
+  function reelMimeList() {
+    var out = [];
+    if (typeof MediaRecorder === 'undefined') return out;
     for (var i = 0; i < REEL_MIMES.length; i++) {
-      try { if (MediaRecorder.isTypeSupported(REEL_MIMES[i])) return REEL_MIMES[i]; } catch (e) {}
+      var m = REEL_MIMES[i];
+      try { if (MediaRecorder.isTypeSupported(m) && out.indexOf(m) < 0) out.push(m); } catch (e) {}
     }
-    return '';
+    return out;
+  }
+  function pickReelMime() { var l = reelMimeList(); return l.length ? l[0] : ''; }
+  function reelTypeForMime(m) { return String(m).split(';')[0] || String(m); }
+  function reelExtForMime(m) { return reelTypeForMime(m).indexOf('mp4') >= 0 ? 'mp4' : 'webm'; }
+  function reelMimeLabel(m) {
+    var s = String(m || '');
+    if (s.indexOf('mp4') >= 0) return s.indexOf('avc1') >= 0 ? 'MP4(H.264)' : 'MP4';
+    if (s.indexOf('vp9') >= 0) return 'WebM(VP9)';
+    if (s.indexOf('vp8') >= 0) return 'WebM(VP8)';
+    if (s.indexOf('webm') >= 0) return 'WebM';
+    return s || '영상';
   }
 
   function reelCursorAt(model, rs, targetW) {
@@ -3895,10 +3932,21 @@
     }
   }
 
+  function setReelStage(text) {
+    reel.stage = text || '';
+    if (reelTextEl) reelTextEl.textContent = reel.stage;
+  }
+  function setReelNotice(text, kind) {
+    if (!reelNoticeEl) return;
+    reelNoticeEl.textContent = text || '';
+    reelNoticeEl.hidden = !text;
+    reelNoticeEl.className = 'reel-notice' + (kind ? ' ' + kind : '');
+  }
   function updateReelProgress(p) {
     var pct = Math.round(Math.max(0, Math.min(1, p)) * 100);
     if (reelBarFillEl) reelBarFillEl.style.width = pct + '%';
-    if (reelTextEl) reelTextEl.textContent = '릴스 생성 중... ' + pct + '%';
+    if (pct >= 100) setReelStage('마무리 인코딩 중… 100%');
+    else setReelStage('릴스 생성 중... ' + pct + '%');
   }
 
   function updateReelUi(state) {
@@ -3916,6 +3964,10 @@
       btnReel.disabled = false;
       btnReel.textContent = '🎬 15초 릴스 다시 만들기';
       if (reelNoteEl) reelNoteEl.hidden = true;
+    } else if (st === 'error') {
+      btnReel.disabled = !supported || shareState.busy || !shareState.blob;
+      btnReel.textContent = '🎬 15초 릴스 다시 시도';
+      if (reelNoteEl) reelNoteEl.hidden = true;
     } else {
       btnReel.disabled = !supported || shareState.busy || !shareState.blob;
       btnReel.textContent = '🎬 15초 릴스';
@@ -3925,6 +3977,13 @@
           : '이 브라우저는 영상 녹화(MediaRecorder)를 지원하지 않아요';
       }
     }
+  }
+
+  function resetReelSaveLink() {
+    if (!btnReelSave) return;
+    btnReelSave.removeAttribute('href');
+    btnReelSave.removeAttribute('download');
+    btnReelSave.setAttribute('aria-disabled', 'true');
   }
 
   function clearReelPreview() {
@@ -3937,14 +3996,43 @@
     }
     shareState.reelPreview = false;
     reel.blob = null; reel.size = 0; reel.frames = 0; reel.progress = 0;
+    resetReelSaveLink();
     if (shareImgEl && shareState.url) { shareImgEl.src = shareState.url; shareImgEl.hidden = false; }
+  }
+
+  // ---------- v23: 타이머·스트림·Wake Lock ----------
+  function clearReelAttemptTimers() {
+    clearTimeout(reel.timer); reel.timer = 0;
+    clearTimeout(reel.stopTimer); reel.stopTimer = 0;
+    clearTimeout(reel.hardTimer); reel.hardTimer = 0;
+    clearTimeout(reel.safetyTimer); reel.safetyTimer = 0;
+    clearTimeout(reel.retryTimer); reel.retryTimer = 0;
+  }
+  function stopReelStream(stream) {
+    if (!stream) return;
+    try { stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); } catch (e2) {}
+  }
+  function acquireReelWakeLock() {
+    try {
+      if (!navigator.wakeLock || !navigator.wakeLock.request) return;
+      navigator.wakeLock.request('screen').then(function (wl) {
+        if (reel.status !== 'recording' || reel.cancel) { try { wl.release(); } catch (e) {} return; }
+        reel.wakeLock = wl;
+      }).catch(function () {});
+    } catch (e) {}
+  }
+  function releaseReelWakeLock() {
+    if (reel.wakeLock) { try { reel.wakeLock.release(); } catch (e) {} reel.wakeLock = null; }
   }
 
   function resetReelForOpen() {
     if (reel.status === 'recording') cancelReel(true);
-    clearTimeout(reel.timer); reel.timer = 0;
+    clearReelAttemptTimers();
+    releaseReelWakeLock();
+    reel.cancel = false;
     clearReelPreview();
-    reel.status = 'idle'; reel.progress = 0; reel.error = '';
+    reel.status = 'idle'; reel.progress = 0; reel.error = ''; reel.attempt = null; reel.attempts = []; reel.stage = '';
+    setReelNotice('');
     updateReelProgress(0);
     updateReelUi('idle');
   }
@@ -3953,109 +4041,315 @@
     if (reel.status === 'recording') return;
     var model = shareState.model || collectShareModel();
     if (!model) { toast('공유할 이동 기록이 없어요'); return; }
-    var mime = pickReelMime();
-    if (!mime) { reel.status = 'unsupported'; updateReelUi('unsupported'); toast('이 브라우저는 영상 생성을 지원하지 않아요'); return; }
+    var cands = reelMimeList();
+    if (!cands.length) { reel.status = 'unsupported'; updateReelUi('unsupported'); toast('이 브라우저는 영상 생성을 지원하지 않아요'); return; }
     prepareShareGeometry(model);
-    if (reel.status === 'done') clearReelPreview();
+    if (reel.status === 'done' || reel.status === 'error') clearReelPreview();
     var waitImage = (!shareState.canvas || shareState.cardKey !== model.key)
       ? buildShareCardImage(model).then(function (res) { applyShareImage(res); })
       : Promise.resolve();
     waitImage.then(function () {
+      if (reel.status === 'recording') return;
       var canvas = document.createElement('canvas'); canvas.width = SHARE_W; canvas.height = SHARE_H;
       var ctx = canvas.getContext('2d');
       var assets = { tileBg: (shareTileBg && shareTileBg.key === model.key) ? shareTileBg.canvas : null, cardCanvas: shareState.canvas };
-      var stream, rec;
-      try {
-        stream = canvas.captureStream(REEL_FPS);
-        rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8000000 });
-      } catch (e) {
-        reel.status = 'unsupported'; reel.error = String(e && e.message || e);
-        updateReelUi('unsupported');
-        toast('이 브라우저는 영상 생성을 지원하지 않아요');
-        return;
-      }
-      reel.status = 'recording'; reel.progress = 0; reel.cancel = false; reel.frames = 0; reel.error = '';
-      reel.mime = mime; reel.type = mime.split(';')[0] || mime; reel.ext = (reel.type.indexOf('mp4') >= 0) ? 'mp4' : 'webm';
-      reel.chunks = []; reel.rec = rec; reel.stream = stream; reel.canvas = canvas;
-      reel.rs = { drawer: { doneIdx: 0, paths: {}, km: 0 }, cam: null, camInit: false, dt: 33, trail: [] };
-      updateReelProgress(0);
-      updateReelUi('recording');
-      rec.ondataavailable = function (ev) { if (ev.data && ev.data.size) reel.chunks.push(ev.data); };
-      rec.onstop = function () { finishReel(); };
-      rec.onerror = function () { reel.error = 'MediaRecorder 오류'; };
-      try { rec.start(500); }
-      catch (e2) {
-        reel.status = 'error'; reel.error = String(e2 && e2.message || e2);
-        updateReelUi('error'); toast('릴스 생성을 시작하지 못했어요');
-        return;
-      }
-      var started = performance.now();
-      reel.startedAt = started;
-      var lastFrame = started;
-      try { drawReelAt(ctx, model, assets, 0); } catch (e3) { if (window.console) console.warn('reel frame 0', e3); }
-      function step() {
-        if (reel.cancel || reel.status !== 'recording') return;
-        var now = performance.now();
-        var tMs = Math.min(REEL_MS, now - started);
-        var dt = Math.max(8, Math.min(80, now - lastFrame)); lastFrame = now;
-        reel.rs.dt = dt;
-        try { drawReelAt(ctx, model, assets, tMs); } catch (e4) { if (window.console) console.warn('reel frame', e4); }
-        reel.frames++;
-        reel.progress = Math.min(1, tMs / REEL_MS);
-        updateReelProgress(reel.progress);
-        if (tMs >= REEL_MS) {
-          reel.timer = setTimeout(function () {
-            if (reel.rec && reel.status === 'recording') { try { reel.rec.stop(); } catch (e5) {} }
-          }, 140);
-          return;
-        }
-        reel.timer = setTimeout(step, 30);
-      }
-      reel.timer = setTimeout(step, 30);
+      reel.model = model; reel.canvas = canvas; reel.ctx = ctx; reel.assets = assets;
+      reel.candidates = cands; reel.attemptIdx = -1; reel.attempts = []; reel.attempt = null;
+      reel.cancel = false; reel.error = ''; reel.frames = 0; reel.chunks = [];
+      clearReelAttemptTimers();
+      setReelNotice('');
+      startReelAttempt(0);
     }).catch(function (err) {
-      reel.status = 'error'; reel.error = String(err && err.message || err);
-      updateReelUi('error');
+      reel.status = 'error'; reel.error = '릴스 준비 중 문제가 생겼어요: ' + String(err && err.message || err);
+      updateReelUi('error'); setReelNotice(reel.error, 'err');
       toast('릴스 준비 중 문제가 생겼어요');
     });
   }
 
-  function cancelReel(silent) {
-    if (reel.status !== 'recording') return;
-    reel.cancel = true;
-    clearTimeout(reel.timer); reel.timer = 0;
-    try { if (reel.rec && reel.rec.state !== 'inactive') reel.rec.stop(); } catch (e) {}
-    try { if (reel.stream) reel.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e1) {} }); } catch (e2) {}
-    reel.status = 'idle'; reel.progress = 0;
+  // 후보 코덱 하나로 실제 녹화를 시작한다. 실패하면 nextReelAttemptOrFail이 다음 후보로 넘긴다.
+  function startReelAttempt(idx) {
+    if (reel.cancel) return;
+    var mime = reel.candidates[idx];
+    if (!mime) { reelAllFailed('사용할 수 있는 영상 코덱이 없어요'); return; }
+    var model = reel.model, canvas = reel.canvas, ctx = reel.ctx, assets = reel.assets;
+    var stream = null, rec = null;
+    try {
+      stream = canvas.captureStream(REEL_FPS);
+      rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: REEL_VIDEO_BPS });
+    } catch (e) {
+      stopReelStream(stream);
+      reel.status = 'recording'; reel.attemptIdx = idx;
+      nextReelAttemptOrFail({ mime: mime, bytes: 0, closed: true }, '시작 실패: ' + String(e && e.message || e));
+      return;
+    }
+    var att = {
+      idx: idx, mime: mime, type: reelTypeForMime(mime), ext: reelExtForMime(mime),
+      rec: rec, stream: stream, chunks: [], bytes: 0, frames: 0,
+      closed: false, stopRequested: false, startedAt: 0, stopAt: 0
+    };
+    reel.attempt = att; reel.attemptIdx = idx; reel.rec = rec; reel.stream = stream;
+    reel.mime = mime; reel.type = att.type; reel.ext = att.ext; reel.chunks = att.chunks;
+    reel.status = 'recording'; reel.progress = 0; reel.frames = 0; reel.error = '';
+    reel.rs = { drawer: { doneIdx: 0, paths: {}, km: 0 }, cam: null, camInit: false, dt: 33, trail: [] };
+    if (idx > 0) setReelNotice(reelMimeLabel(mime) + '로 다시 시도 중…', 'warn');
+    else setReelNotice('');
     updateReelProgress(0);
-    updateReelUi('idle');
-    if (!silent) toast('릴스 생성을 취소했어요');
+    updateReelUi('recording');
+
+    rec.ondataavailable = function (ev) {
+      if (ev && ev.data && ev.data.size) { att.chunks.push(ev.data); att.bytes += ev.data.size; }
+    };
+    rec.onstop = function () { finishReelAttempt(att); };
+    rec.onerror = function (ev) {
+      var reason = 'MediaRecorder 오류';
+      try {
+        if (ev && ev.error) reason = (ev.error.name || 'MediaRecorder 오류') + (ev.error.message ? ': ' + ev.error.message : '');
+      } catch (e1) {}
+      reelAttemptFailed(att, reason);
+    };
+    try { rec.start(REEL_TIMESLICE_MS); }
+    catch (e2) {
+      reelAttemptFailed(att, '녹화 시작 실패: ' + String(e2 && e2.message || e2));
+      return;
+    }
+    acquireReelWakeLock();
+
+    var started = performance.now();
+    att.startedAt = started; reel.startedAt = started;
+    var lastFrame = started;
+    try { drawReelAt(ctx, model, assets, 0); } catch (e3) { if (window.console) console.warn('reel frame 0', e3); }
+
+    // 절대 안전 타이머: step 타이머가 백그라운드 스로틀·긴 프레임으로 밀려도 15.8초에 무조건 stop()
+    reel.safetyTimer = setTimeout(function () {
+      if (att.closed || att.stopRequested) return;
+      if (reel.status !== 'recording' || reel.attempt !== att) return;
+      reel.progress = 1; updateReelProgress(1);
+      requestStopReel(att);
+    }, REEL_MS + REEL_SAFETY_MS);
+
+    function step() {
+      if (reel.cancel || reel.status !== 'recording' || reel.attempt !== att || att.closed) return;
+      if (att.stopRequested) return;
+      var now = performance.now();
+      var tMs = Math.min(REEL_MS, now - att.startedAt);
+      var dt = Math.max(8, Math.min(80, now - lastFrame)); lastFrame = now;
+      reel.rs.dt = dt;
+      try { drawReelAt(ctx, model, assets, tMs); } catch (e4) { if (window.console) console.warn('reel frame', e4); }
+      reel.frames++; att.frames++;
+      reel.progress = Math.min(1, tMs / REEL_MS);
+      updateReelProgress(reel.progress);
+      if (tMs >= REEL_MS) { requestStopReel(att); return; }
+      reel.timer = setTimeout(step, 30);
+    }
+    reel.timer = setTimeout(step, 30);
   }
 
-  function finishReel() {
-    try { if (reel.stream) reel.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); } catch (e2) {}
-    if (reel.cancel) { reel.cancel = false; reel.status = 'idle'; updateReelUi('idle'); return; }
-    var blob = null;
-    try { blob = new Blob(reel.chunks || [], { type: reel.type || 'video/webm' }); } catch (e3) { blob = null; }
-    if (!blob || !blob.size) {
-      reel.status = 'error'; reel.error = '빈 영상이 만들어졌어요';
-      updateReelUi('error'); toast('릴스 생성에 실패했어요'); return;
+  // 15초 도달: 마지막 프레임이 스트림에 실리도록 160ms 뒤 stop()을 호출하고 감시 타이머를 건다.
+  function requestStopReel(att) {
+    if (!att || att.closed || att.stopRequested) return;
+    att.stopRequested = true;
+    clearTimeout(reel.timer); reel.timer = 0;
+    clearTimeout(reel.safetyTimer); reel.safetyTimer = 0;
+    reel.progress = 1; updateReelProgress(1);
+    reel.stopTimer = setTimeout(function () { doStopReel(att); }, 160);
+  }
+  function doStopReel(att) {
+    if (!att || att.closed) return;
+    att.stopAt = performance.now();
+    try {
+      if (att.rec.state !== 'inactive') att.rec.stop();
+      else finishReelAttempt(att);
+    } catch (e) {
+      reelAttemptFailed(att, 'stop() 실패: ' + String(e && e.message || e));
+      return;
     }
+    // stop() 후 2.5초 안에 onstop이 안 오면 requestData() → 그래도 안 오면 남은 청크로 강제 완료
+    reel.stopTimer = setTimeout(function () {
+      if (att.closed) return;
+      if (window.console) console.warn('[timeline-map] reel stop watchdog fired:', att.mime);
+      try { if (att.rec.state !== 'inactive' && att.rec.requestData) att.rec.requestData(); } catch (e2) {}
+      reel.hardTimer = setTimeout(function () {
+        if (att.closed) return;
+        if (att.chunks.length && att.bytes > 0) finishReelAttempt(att, true);
+        else reelAttemptFailed(att, '녹화 종료 응답 없음(0바이트)');
+      }, REEL_STOP_HARD_MS);
+    }, REEL_STOP_WATCHDOG_MS);
+  }
+
+  // onstop(정상 종료) 또는 워치독 강제 완료 — 청크를 Blob으로 묶어 성공/폴백을 결정한다.
+  function finishReelAttempt(att) {
+    if (!att || att.closed) return;
+    att.closed = true;
+    clearReelAttemptTimers();
+    stopReelStream(att.stream);
+    if (reel.cancel || reel.attempt !== att) return;
+    if (reel.status !== 'recording') return;
+    var blob = null;
+    try { blob = new Blob(att.chunks, { type: att.type }); } catch (e) { blob = null; }
+    if (!blob || !blob.size) { nextReelAttemptOrFail(att, '빈 파일(0바이트)'); return; }
+    reelAttemptSucceeded(att, blob);
+  }
+
+  // onerror·stop 실패 등: 이번 후보를 버리고 다음 후보로 자동 폴백(또는 최종 실패 표시).
+  function reelAttemptFailed(att, reason) {
+    if (!att || att.closed) return;
+    att.closed = true;
+    clearReelAttemptTimers();
+    stopReelStream(att.stream);
+    if (reel.attempt === att) reel.attempt = null;
+    if (reel.cancel) return;
+    if (window.console) console.warn('[timeline-map] reel attempt failed:', att.mime, reason);
+    nextReelAttemptOrFail(att, reason);
+  }
+
+  function nextReelAttemptOrFail(att, reason) {
+    reel.attempts.push({ mime: att.mime, bytes: att.bytes || 0, ok: false, reason: reason });
+    var next = reel.attemptIdx + 1;
+    if (reel.candidates && next < reel.candidates.length) {
+      setReelNotice(reelMimeLabel(att.mime) + ' 실패(' + reason + ') → ' + reelMimeLabel(reel.candidates[next]) + '로 다시 시도 중…', 'warn');
+      setReelStage('다른 방식으로 다시 시도 중…');
+      reel.progress = 0;
+      if (reelBarFillEl) reelBarFillEl.style.width = '0%';
+      reel.retryTimer = setTimeout(function () { startReelAttempt(next); }, 150);
+      return;
+    }
+    reelAllFailed(reason);
+  }
+
+  function reelAllFailed(reason) {
+    clearReelAttemptTimers();
+    releaseReelWakeLock();
+    stopReelStream(reel.stream);
+    reel.status = 'error'; reel.error = reason || '알 수 없는 오류';
+    reel.progress = 0; reel.attempt = null;
+    updateReelUi('error');
+    setReelNotice('릴스 생성 실패: ' + reel.error + ' — 다시 시도해 주세요', 'err');
+    if (window.console) console.warn('[timeline-map] reel failed:', reel.error, reel.attempts);
+    toast('릴스 생성에 실패했어요 — ' + reel.error);
+  }
+
+  // MediaRecorder가 맨 앞에 만드는 WebM는 헤더(Info)에 Duration이 없어 <video> duration이 Infinity,
+  // 저장한 파일도 재생 시간이 안보인다. 우리가 녹화한 길이는 정확히 15초(REEL_MS)라,
+  // EBML을 최소한만 손봐 Info에 Duration(0x4489, float64 ms)을 끼워 넣는다 — 실패하면 원본 그대로.
+  function patchWebmDurationBlob(blob, durationMs) {
+    return new Promise(function (resolve) {
+      try {
+        var fr = new FileReader();
+        fr.onerror = function () { resolve(null); };
+        fr.onload = function () {
+          try {
+            var u = new Uint8Array(fr.result);
+            if (u.length < 64 || u[0] !== 0x1a || u[1] !== 0x45 || u[2] !== 0xdf || u[3] !== 0xa3) { resolve(null); return; }
+            var lim = Math.min(u.length - 12, 256), i, pos = -1;
+            for (i = 4; i < lim; i++) {
+              if (u[i] === 0x15 && u[i + 1] === 0x49 && u[i + 2] === 0xa9 && u[i + 3] === 0x66) { pos = i; break; }
+            }
+            if (pos < 0) { resolve(null); return; }
+            var sp = pos + 4, first = u[sp], vlen = 1, k;
+            for (k = 0; k < 8; k++) { if (first & (0x80 >> k)) { vlen = k + 1; break; } }
+            if (vlen !== 1) { resolve(null); return; }
+            var sizeVal = first & 0x7f, end = sp + 1 + sizeVal;
+            if (end + 4 > u.length || sizeVal + 11 > 0x7f) { resolve(null); return; }
+            for (i = sp + 1; i < end - 1; i++) { if (u[i] === 0x44 && u[i + 1] === 0x89) { resolve(null); return; } } // 이미 Duration이 있으면 원본
+            var out = new Uint8Array(u.length + 11);
+            out.set(u.subarray(0, sp), 0);
+            out[sp] = 0x80 | (sizeVal + 11);
+            out.set(u.subarray(sp + 1, end), sp + 1);
+            out[end] = 0x44; out[end + 1] = 0x89; out[end + 2] = 0x88;
+            new DataView(out.buffer).setFloat64(end + 3, durationMs, false);
+            out.set(u.subarray(end), end + 11);
+            resolve(new Blob([out], { type: 'video/webm' }));
+          } catch (e) { resolve(null); }
+        };
+        fr.readAsArrayBuffer(blob);
+      } catch (e0) { resolve(null); }
+    });
+  }
+
+  function reelAttemptSucceeded(att, blob) {
+    clearReelAttemptTimers();
+    releaseReelWakeLock();
+    if (reel.status !== 'recording' || reel.attempt !== att) return;
+    setReelStage('마무리 인코딩 중… 100%');
+    if (att.ext === 'webm') {
+      patchWebmDurationBlob(blob, REEL_MS).then(function (b2) {
+        if (reel.status !== 'recording' || reel.attempt !== att) return;
+        applyReelDone(att, b2 || blob);
+      }, function () { if (reel.status === 'recording' && reel.attempt === att) applyReelDone(att, blob); });
+    } else {
+      applyReelDone(att, blob);
+    }
+  }
+
+  // Duration 패치가 안 된 영상(다른 브라우저 등)을 위한 안전망: <video> duration이 Infinity면
+  // 끝으로 한 번 시크해 Chrome이 길이를 다시 계산하게 한다(재생은 그대로).
+  function fixReelVideoDuration(v) {
+    if (!v) return;
+    setTimeout(function () {
+      try {
+        if (!isFinite(v.duration) && !v.hidden) {
+          var onTU = function () {
+            if (isFinite(v.duration)) {
+              v.removeEventListener('timeupdate', onTU);
+              try { v.currentTime = 0; } catch (e) {}
+            }
+          };
+          v.addEventListener('timeupdate', onTU);
+          v.currentTime = 1e7;
+        }
+      } catch (e2) {}
+    }, 350);
+  }
+
+  function applyReelDone(att, blob) {
     if (reel.url) { try { URL.revokeObjectURL(reel.url); } catch (e4) {} }
     reel.blob = blob; reel.size = blob.size; reel.url = URL.createObjectURL(blob);
+    reel.type = att.type; reel.ext = att.ext; reel.mime = att.mime;
     reel.status = 'done'; reel.progress = 1;
+    reel.attempts.push({ mime: att.mime, bytes: blob.size, ok: true, reason: '' });
+    reel.attempt = null;
     shareState.reelPreview = true;
     if (shareVideoEl) {
       shareVideoEl.src = reel.url;
       shareVideoEl.hidden = false;
       try { shareVideoEl.load(); } catch (e5) {}
+      fixReelVideoDuration(shareVideoEl);
     }
     if (shareImgEl) shareImgEl.hidden = true;
-    if (reelSizeEl) reelSizeEl.textContent = '15초 · 1080×1920 · ' + (blob.size / 1048576).toFixed(1) + ' MB · ' + reel.ext.toUpperCase();
+    if (reelSizeEl) reelSizeEl.textContent = '15초 · 1080×1920 · ' + (blob.size / 1048576).toFixed(1) + ' MB · ' + att.ext.toUpperCase();
+    // v23: 진짜 <a download> 링크 — 모바일 크롬에서 직접 탭하면 그대로 저장된다
+    if (btnReelSave) {
+      btnReelSave.setAttribute('href', reel.url);
+      btnReelSave.setAttribute('download', 'timeline-recap.' + att.ext);
+      btnReelSave.removeAttribute('aria-disabled');
+    }
+    setReelNotice('');
     updateReelProgress(1);
     updateReelUi('done');
-    if (window.console) console.log('[timeline-map] reel ready:', reel.type, blob.size, 'bytes,', reel.frames, 'frames');
+    if (window.console) console.log('[timeline-map] reel ready:', att.type, blob.size, 'bytes,', att.frames, 'frames, mime', att.mime);
   }
 
+  function cancelReel(silent) {
+    if (reel.status !== 'recording') return;
+    reel.cancel = true;
+    clearReelAttemptTimers();
+    var att = reel.attempt;
+    if (att) {
+      att.closed = true;
+      try { if (att.rec && att.rec.state !== 'inactive') att.rec.stop(); } catch (e) {}
+      stopReelStream(att.stream);
+    }
+    stopReelStream(reel.stream);
+    releaseReelWakeLock();
+    reel.attempt = null; reel.cancel = false;
+    reel.status = 'idle'; reel.progress = 0; reel.error = '';
+    setReelNotice('');
+    updateReelProgress(0);
+    updateReelUi('idle');
+    if (!silent) toast('릴스 생성을 취소했어요');
+  }
+
+  // 데스크톱 등에서 JS로 저장할 때 쓰는 폴백(모바일 '릴스 저장'은 <a download>가 직접 처리)
   function saveReel() {
     if (!reel.blob) return;
     var name = 'timeline-recap.' + reel.ext;
@@ -4084,7 +4378,11 @@
     return {
       status: reel.status, progress: Math.round(reel.progress * 1000) / 1000, bytes: reel.size,
       mime: reel.mime, type: reel.type, ext: reel.ext, frames: reel.frames, error: reel.error,
-      url: reel.url, supported: !!pickReelMime()
+      url: reel.url, supported: !!pickReelMime(), stage: reel.stage,
+      mimeList: reelMimeList(), attemptIdx: reel.attemptIdx,
+      attempts: reel.attempts.map(function (a) { return { mime: a.mime, bytes: a.bytes, ok: a.ok, reason: a.reason }; }),
+      saveHref: btnReelSave ? (btnReelSave.getAttribute('href') || '') : '',
+      saveDownload: btnReelSave ? (btnReelSave.getAttribute('download') || '') : ''
     };
   }
 
@@ -4436,7 +4734,12 @@
     });
     if (btnReelCancel) btnReelCancel.addEventListener('click', function () { cancelReel(); });
     if (btnReelShare) btnReelShare.addEventListener('click', shareReelNative);
-    if (btnReelSave) btnReelSave.addEventListener('click', saveReel);
+    // v23: '릴스 저장'은 진짜 <a href="blob:..." download="timeline-recap.webm"> 링크다.
+    // (모바일 크롬은 JS 합성 클릭보다 사용자 직접 탭을 훨씬 잘 받아준다 — 기본 동작을 막지 않는다)
+    if (btnReelSave) btnReelSave.addEventListener('click', function () {
+      if (!reel.blob || !btnReelSave.getAttribute('href')) return;
+      toast('릴스를 저장했어요 (timeline-recap.' + reel.ext + ')');
+    });
     if (btnReelBackImg) btnReelBackImg.addEventListener('click', showShareImageAgain);
 
     // ----- sidebar drawer (mobile) -----
@@ -4717,6 +5020,8 @@
       cancel: function () { cancelReel(); },
       info: reelInfo,
       mime: pickReelMime,
+      mimeList: reelMimeList,
+      save: saveReel,
       videoInfo: function () {
         var v = shareVideoEl;
         if (!v) return null;
@@ -4776,7 +5081,7 @@
     shareCardEl = $('shareCard'); shareImgEl = $('shareImg'); shareVideoEl = $('shareVideo'); shareLoadingEl = $('shareLoading'); shareStatusEl = $('shareStatus');
     btnShareImg = $('btnShareImg'); btnShareClose = $('btnShareClose'); btnShareNative = $('btnShareNative'); btnShareSave = $('btnShareSave'); btnShareReplay = $('btnShareReplay');
     btnReel = $('btnReel'); btnReelCancel = $('btnReelCancel'); reelProgressEl = $('reelProgress'); reelBarFillEl = $('reelBarFill'); reelTextEl = $('reelText');
-    reelDoneEl = $('reelDone'); reelSizeEl = $('reelSize'); btnReelShare = $('btnReelShare'); btnReelSave = $('btnReelSave'); btnReelBackImg = $('btnReelBackImg'); reelNoteEl = $('reelNote');
+    reelDoneEl = $('reelDone'); reelSizeEl = $('reelSize'); btnReelShare = $('btnReelShare'); btnReelSave = $('btnReelSave'); btnReelBackImg = $('btnReelBackImg'); reelNoteEl = $('reelNote'); reelNoticeEl = $('reelNotice');
     modeBars = $('modeBars'); monthBars = $('monthBars'); topPlaces = $('topPlaces'); dayList = $('dayList'); dayCount = $('dayCount');
     topPlacesMode = $('topPlacesMode'); btnHomeExclude = $('btnHomeExclude');
     legend = $('legend'); sidebar = $('sidebar');

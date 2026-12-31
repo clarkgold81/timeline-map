@@ -557,6 +557,12 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
 .reel-progress span{display:block;margin-top:5px;font-size:11.5px;color:var(--dim);font-weight:600;text-align:center}
 .reel-note{margin-top:7px;font-size:11px;color:var(--muted);line-height:1.4}
 .reel-done{margin-top:9px;display:flex;flex-direction:column;gap:7px}
+/* v23: '릴스 저장'은 진짜 <a download> 링크 — 버튼 모양만 빌리고 밑줄 없음 */
+.reel-done-actions a.btn{text-decoration:none;cursor:pointer}
+.reel-done-actions a.btn[aria-disabled="true"]{opacity:.42;cursor:not-allowed}
+.reel-notice{margin-top:8px;padding:6px 9px;border-radius:8px;font-size:11px;line-height:1.4;font-weight:600;text-align:center;word-break:keep-all}
+.reel-notice.warn{color:#ffe0a0;background:rgba(255,209,102,.09);border:1px solid rgba(255,209,102,.25)}
+.reel-notice.err{color:#ffb3a0;background:rgba(255,122,89,.1);border:1px solid rgba(255,122,89,.3)}
 .reel-badge{font-size:11.5px;font-weight:700;color:#bfe8d0;background:rgba(110,231,160,.09);border:1px solid rgba(110,231,160,.25);border-radius:8px;padding:4px 9px;text-align:center}
 .reel-done-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .reel-done-actions .btn{flex:1 1 0;min-width:0}

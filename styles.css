@@ -362,6 +362,7 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   background-repeat:no-repeat;background-position:right 8px center;
 }
 .playbar select.active{border-color:var(--accent);color:var(--accent)}
+.speed-label{font-size:11px;font-weight:600;color:var(--muted);white-space:nowrap;letter-spacing:-.01em;margin-right:2px}
 .speed button{
   height:34px;padding:0 10px;border-radius:9px;border:1px solid var(--line-2);background:transparent;
   font-size:12px;font-weight:650;color:var(--dim);min-width:42px;
@@ -428,7 +429,7 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   .toast{bottom:176px}
 }
 @media (max-width:600px){
-  /* 모바일 좁은 화면: 속도 버튼 5개(0.5×~10×)가 한 줄에서 넘치지 않게 — 2번째 줄은 이동+카메라, 3번째 줄은 속도 전용으로 꽉 채움 */
+  /* 모바일 좁은 화면: 속도 버튼 5개(0.2초~4초)가 한 줄에서 넘치지 않게 — 2번째 줄은 이동+카메라, 3번째 줄은 속도 전용으로 꽉 채움 */
   .ctrl-group.view{order:3;margin-left:auto}
   .ctrl-group.speed{order:4;flex:1 1 100%;margin-left:0;justify-content:space-between;gap:4px}
   .ctrl-group.speed button{flex:1 1 0;min-width:0;padding:0 2px}
@@ -457,6 +458,7 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   .btn-ctrl{width:33px;height:34px}
   .btn-play{width:36px;height:36px}
   .speed button{min-width:34px;padding:0 5px;height:32px}
+  .speed-label{font-size:10.5px;margin-right:0}
   .btn-toggle{height:34px;padding:0 7px}
   .seg-btn,.playbar select{height:34px;font-size:12px}
   .ctrl-group{gap:4px}

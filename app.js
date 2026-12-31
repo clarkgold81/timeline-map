@@ -112,7 +112,7 @@
     domain: { t0: 0, t1: 1 },
     t: 0,
     playing: false,
-    speed: 1,
+    speed: 2,
     follow: true,
     hidden: {},
     highlight: null,
@@ -1072,8 +1072,8 @@
   // Time / playback
   // =====================================================================
   function baseDuration() {
-    if (state.period.mode === 'day') return 16000; // 하루 보기: 1× = 16초
-    return Math.max(2000, 2000 * (state.domain.t1 - state.domain.t0) / DAY); // 1× = 2초/일
+    if (state.period.mode === 'day') return 16000; // 하루 보기: 내부 배율 1× = 16초
+    return Math.max(2000, 2000 * (state.domain.t1 - state.domain.t0) / DAY); // 내부 배율 1× = 2초/일
   }
 
   function periodStartT() {
@@ -1120,10 +1120,10 @@
     var span = state.domain.t1 - state.domain.t0;
     var rate = span / (baseDuration() / state.speed);
     // 시네마틱 비행: FLYING 구간에서는 시간을 천천히 흘려 보내
-    // 출발지 줌아웃 → 대권 아크 크루즈 → 도착지 줌인을 눈으로 따라갈 수 있게 한다 (1×에서 약 2.2초)
+    // 출발지 줌아웃 → 대권 아크 크루즈 → 도착지 줌인을 눈으로 따라갈 수 있게 한다 (2초/일에서 약 2.2초)
     var fa = actAtTime(state.t);
     if (fa && fa.mode === 'flight' && fa.t1 > fa.t0) {
-      var shotMs = flightShotMs(state.speed || 1);
+      var shotMs = flightShotMs(state.speed || 2);
       var wantRate = (fa.t1 - fa.t0) / shotMs;
       if (wantRate < rate) rate = wantRate;
     }
@@ -1145,46 +1145,49 @@
     btnFollow.setAttribute('aria-pressed', state.follow ? 'true' : 'false');
     camTargetZ = null;
   }
-  // 비행 연출 길이(ms). 4× 이상에서도 크루즈 줌 보간을 눈으로 따라갈 수 있게 최소 1초를 보장한다.
+  // 비행 연출 길이(ms). 0.5초/일 이하의 빠른 재생에서도 크루즈 줌 보간을 눈으로 따라갈 수 있게 최소 1.4초를 보장한다.
   function flightShotMs(speed) {
-    var s = speed || 1;
+    var s = speed || 2;
     return Math.max(s <= 1 ? 650 : 1400, 2200 / Math.sqrt(s));
   }
+  // ---- 기본 화면 2배 더 멀리 (웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위) ----
+  var ZOOM_OUT = 1.0;
   // ---- 재생 속도에 맞춘 카메라 프로파일 ----
   // 속도가 빠를수록 줌을 넓게 잡아 짧은 도보·지하철이 지나갈 때마다 화면이 출렁이지 않게 한다.
-  //  · 0.5× / 1× : 기존 시네마틱 그대로 (도시 z15, 비행 크루즈 z2.5~5)
-  //  · 2×         : 도시 줌 상한 13.0 (약 1~1.5단계 넓게)
-  //  · 4×         : 도시 줌 상한 11.7 (2~3단계 넓게)
-  //  · 10×        : 도시 줌 상한 10.6 (3~4단계 넓게)
-  //  · 하루 보기   : 가까이 볼 수 있게 상한 +1.5 완화
-  // 0.5× / 1× 은 비행 줌아웃까지 기존 연출을 그대로 두기 위해 줌 변화 속도 제한을 사실상 걸지 않는다.
+  // 기본 화면이 2배 더 멀리(ZOOM_OUT = 1) 잡히도록 모든 줌 상한과 기본 줌에서 -1.0 을 뺀다.
+  //  · 4초/일·2초/일(0.5×·1×) : 기존 시네마틱 유지, 도시 줌 상한 15.5 → 14.5
+  //  · 1초/일(2×)            : 도시 줌 상한 13.0 → 12.0
+  //  · 0.5초/일(4×)          : 도시 줌 상한 11.7 → 10.7
+  //  · 0.2초/일(10×)         : 도시 줌 상한 10.6 → 9.6
+  //  · 하루 보기              : 가까이 볼 수 있게 상한 +1.5 완화(기본 기준 -1.0 반영 후 +1.5)
+  // 4초/일·2초/일은 비행 줌아웃까지 기존 연출을 그대로 두기 위해 줌 변화 속도 제한을 사실상 걸지 않는다.
   var ZOOM_LIMITS = [
-    { maxSpeed: 1, cap: 15.5, zoomOutPerSec: 30, zoomInPerSec: 30, tauZoomOut: 400, tauZoomIn: 320, zoomHyst: 0.25, tauPan: 240, panPerSec: 3.0, panDead: 0.08, flightAmp: 1.0, flightEase: 0.20 },
-    { maxSpeed: 2, cap: 13.0, zoomOutPerSec: 7, zoomInPerSec: 7, tauZoomOut: 460, tauZoomIn: 360, zoomHyst: 0.5, tauPan: 300, panPerSec: 1.8, panDead: 0.24, flightAmp: 0.9, flightEase: 0.25 },
-    { maxSpeed: 4, cap: 11.7, zoomOutPerSec: 4.5, zoomInPerSec: 5.0, tauZoomOut: 540, tauZoomIn: 420, zoomHyst: 0.75, tauPan: 400, panPerSec: 1.0, panDead: 0.42, flightAmp: 0.8, flightEase: 0.30 },
-    { maxSpeed: Infinity, cap: 10.6, zoomOutPerSec: 3.5, zoomInPerSec: 4.0, tauZoomOut: 640, tauZoomIn: 480, zoomHyst: 0.9, tauPan: 560, panPerSec: 0.6, panDead: 0.55, flightAmp: 0.75, flightEase: 0.30 }
+    { maxSpeed: 1, cap: 14.5, zoomOutPerSec: 30, zoomInPerSec: 30, tauZoomOut: 400, tauZoomIn: 320, zoomHyst: 0.25, tauPan: 240, panPerSec: 3.0, panDead: 0.08, flightAmp: 1.0, flightEase: 0.20 },
+    { maxSpeed: 2, cap: 12.0, zoomOutPerSec: 7, zoomInPerSec: 7, tauZoomOut: 460, tauZoomIn: 360, zoomHyst: 0.5, tauPan: 300, panPerSec: 1.8, panDead: 0.24, flightAmp: 0.9, flightEase: 0.25 },
+    { maxSpeed: 4, cap: 10.7, zoomOutPerSec: 4.5, zoomInPerSec: 5.0, tauZoomOut: 540, tauZoomIn: 420, zoomHyst: 0.75, tauPan: 400, panPerSec: 1.0, panDead: 0.42, flightAmp: 0.8, flightEase: 0.30 },
+    { maxSpeed: Infinity, cap: 9.6, zoomOutPerSec: 3.5, zoomInPerSec: 4.0, tauZoomOut: 640, tauZoomIn: 480, zoomHyst: 0.9, tauPan: 560, panPerSec: 0.6, panDead: 0.55, flightAmp: 0.75, flightEase: 0.30 }
   ];
   function camProfile() {
-    var s = state.speed || 1, i, p = ZOOM_LIMITS[ZOOM_LIMITS.length - 1];
+    var s = state.speed || 2, i, p = ZOOM_LIMITS[ZOOM_LIMITS.length - 1];
     for (i = 0; i < ZOOM_LIMITS.length; i++) { if (s <= ZOOM_LIMITS[i].maxSpeed) { p = ZOOM_LIMITS[i]; break; } }
     var day = state.period.mode === 'day';
     return {
-      cap: day ? p.cap + 1.5 : p.cap,
+      cap: Math.max(1, day ? p.cap + 1.5 : p.cap),
       zoomOutPerSec: p.zoomOutPerSec, zoomInPerSec: p.zoomInPerSec,
       tauZoomOut: p.tauZoomOut, tauZoomIn: p.tauZoomIn, zoomHyst: p.zoomHyst,
       tauPan: p.tauPan, panPerSec: p.panPerSec, panDead: p.panDead,
       flightAmp: p.flightAmp, flightEase: p.flightEase
     };
   }
-  // 비행 3단계 줌: 출발 도시(min(11.5, 상한)) → 크루즈(거리에 비례해 2.5~5.0) → 도착 도시.
+  // 비행 3단계 줌: 출발 도시(min(10.5, 상한)) → 크루즈(거리에 비례해 1.5~4.0) → 도착 도시. (기본 화면 2배 더 멀리 = -1.0)
   // 고속 재생에서는 크루즈 줌아웃 폭(flightAmp)을 줄이고 전환 구간을 넓혀 급격히 튕기지 않게 한다.
   function flightZoom(a, T, prof) {
     var p = (a.t1 > a.t0) ? (T - a.t0) / (a.t1 - a.t0) : 0.5;
     p = Math.max(0, Math.min(1, p));
     var km = a.dist || 0;
-    var zc = Math.max(2.5, Math.min(5.0, 5.25 - km * 0.0003));
-    var zCity = Math.min(11.5, prof.cap);
-    var zCruise = zCity - (zCity - Math.min(zc, zCity)) * prof.flightAmp;
+    var zc = Math.max(1, Math.max(2.5, Math.min(5.0, 5.25 - km * 0.0003)) - ZOOM_OUT);
+    var zCity = Math.min(11.5 - ZOOM_OUT, prof.cap);
+    var zCruise = Math.max(1, Math.min(zCity, zCity - (zCity - Math.min(zc, zCity)) * prof.flightAmp));
     var e = prof.flightEase, f;
     if (p < e) f = p / e;
     else if (p > 1 - e) f = (1 - p) / e;
@@ -1195,10 +1198,11 @@
   function desiredZoom(cur, T, prof) {
     prof = prof || camProfile();
     if (!cur) return null;
-    if (cur.kind === 'visit') return Math.min(15, prof.cap);
-    if (cur.kind === 'idle') return Math.min(14.5, prof.cap);
-    if (cur.act) {
-      var a = cur.act, km = a.dist || 0, z;
+    var z;
+    if (cur.kind === 'visit') z = 15;
+    else if (cur.kind === 'idle') z = 14.5;
+    else if (cur.act) {
+      var a = cur.act, km = a.dist || 0;
       switch (a.mode) {
         case 'flight': return flightZoom(a, T, prof);
         case 'train': z = km > 60 ? 11.5 : 12.4; break;
@@ -1210,9 +1214,8 @@
         case 'running': z = 14.5; break;
         default: z = 14.0;
       }
-      return Math.min(z, prof.cap);
-    }
-    return Math.min(14.5, prof.cap);
+    } else z = 14.5;
+    return Math.max(1, Math.min(z - ZOOM_OUT, prof.cap));
   }
   var camDriving = false; // 우리가 setView로 움직이는 중인지(사용자 조작과 구분)
   var camTargetZ = null;  // 히스테리시스가 적용된 줌 목표
@@ -1351,11 +1354,11 @@
     for (var i = 0; i < cols.length; i++) cols[i].setAttribute('aria-pressed', (p.mode === 'month' && cols[i].getAttribute('data-month') === p.month) ? 'true' : 'false');
   }
   function updateSpeedHint() {
-    // 현재 선택한 배속에서 하루가 몇 초인지 바로 보여 준다 (1× = 2초/일, 하루 보기 1× = 16초)
-    var base = state.period.mode === 'day' ? 16 : 2;
-    var sp = state.speed || 1;
-    var sec = Math.round((base / sp) * 100) / 100;
-    speedHint.textContent = sp + '× = 하루 ' + sec + '초';
+    // 선택한 '하루당 초'를 그대로 보여 준다. 하루 보기는 그날 전체 재생 시간(하루당 초 × 8)을 보여 준다.
+    // (내부 배율은 1× = 2초/일 기준 그대로 유지: state.speed = 2 / 하루당 초)
+    var sec = 2 / (state.speed || 2);
+    var shown = state.period.mode === 'day' ? sec * 8 : sec;
+    speedHint.textContent = '하루 ' + (Math.round(shown * 100) / 100) + '초';
   }
 
   function periodBounds() {
@@ -1396,9 +1399,11 @@
     camTargetZ = null;
     camDriving = true;
     if (b.maxLat - b.minLat < 0.0008 && b.maxLng - b.minLng < 0.0008) {
-      map.setView([b.minLat, b.minLng], 15, { animate: false });
+      map.setView([b.minLat, b.minLng], 15 - ZOOM_OUT, { animate: false });
     } else {
       map.fitBounds([[b.minLat, b.minLng], [b.maxLat, b.maxLng]], { padding: [46, 46], maxZoom: 15, animate: false });
+      // 기본 화면은 2배 더 멀리: 웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위
+      map.setView(map.getCenter(), Math.max(map.getMinZoom(), map.getZoom() - ZOOM_OUT), { animate: false });
     }
     camDriving = false;
   }
@@ -1692,7 +1697,7 @@
       else rows[i].removeAttribute('aria-current');
     }
     if (map) {
-      map.flyTo([c.lat, c.lng], Math.max(map.getZoom(), 15.5), { duration: 0.9 });
+      map.flyTo([c.lat, c.lng], Math.max(map.getZoom(), 15.5 - ZOOM_OUT), { duration: 0.9 });
       var el = document.createElement('div');
       el.className = 'cluster-pop';
       var h = document.createElement('h4'); h.textContent = c.label; el.appendChild(h);
@@ -2242,7 +2247,8 @@
     var speedBtns = document.querySelectorAll('.ctrl-group.speed button');
     for (i = 0; i < speedBtns.length; i++) {
       speedBtns[i].addEventListener('click', function () {
-        state.speed = parseFloat(this.getAttribute('data-speed')) || 1;
+        var sec = parseFloat(this.getAttribute('data-sec')) || 1; // 하루당 초 (기본 1초/일)
+        state.speed = 2 / sec; // 내부 배율 유지: 1× = 2초/일 → 1초/일 = 2×, 0.2초/일 = 10×
         camTargetZ = null;
         for (var k = 0; k < speedBtns.length; k++) speedBtns[k].setAttribute('aria-pressed', speedBtns[k] === this ? 'true' : 'false');
         updateSpeedHint();

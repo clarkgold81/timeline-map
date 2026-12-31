@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0a0e15">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d131d'/%3E%3Cpath d='M12 44c9-2 10-16 20-16s8 9 20-6' stroke='%23FFD166' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='51' cy='23' r='5' fill='%234FA3FF'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=6">
+<link rel="stylesheet" href="styles.css?v=7">
 </head>
 <body>
 <div id="app" class="app" data-sidebar="closed">
@@ -185,13 +185,14 @@
         <select id="monthSel" aria-label="월별 보기"><option value="">월별 보기</option></select>
         <select id="daySel" aria-label="하루 보기"><option value="">하루 보기</option></select>
       </div>
-      <div class="ctrl-group speed" role="group" aria-label="재생 속도">
-        <button type="button" data-speed="0.5" aria-label="0.5배속" aria-pressed="false">0.5×</button>
-        <button type="button" data-speed="1" aria-label="1배속" aria-pressed="true">1×</button>
-        <button type="button" data-speed="2" aria-label="2배속" aria-pressed="false">2×</button>
-        <button type="button" data-speed="4" aria-label="4배속" aria-pressed="false">4×</button>
-        <button type="button" data-speed="10" aria-label="10배속" aria-pressed="false">10×</button>
-        <span id="speedHint" class="speed-hint">1× = 하루 2초</span>
+      <div class="ctrl-group speed" role="group" aria-label="재생 속도 — 하루당 초">
+        <span class="speed-label" aria-hidden="true">하루당</span>
+        <button type="button" data-sec="0.2" data-speed="10" aria-label="하루당 0.2초" aria-pressed="false" title="하루를 0.2초에 재생">0.2초</button>
+        <button type="button" data-sec="0.5" data-speed="4" aria-label="하루당 0.5초" aria-pressed="false" title="하루를 0.5초에 재생">0.5초</button>
+        <button type="button" data-sec="1" data-speed="2" aria-label="하루당 1초" aria-pressed="true" title="하루를 1초에 재생">1초</button>
+        <button type="button" data-sec="2" data-speed="1" aria-label="하루당 2초" aria-pressed="false" title="하루를 2초에 재생">2초</button>
+        <button type="button" data-sec="4" data-speed="0.5" aria-label="하루당 4초" aria-pressed="false" title="하루를 4초에 재생">4초</button>
+        <span id="speedHint" class="speed-hint">하루 1초</span>
       </div>
       <div class="ctrl-group view" role="group" aria-label="카메라">
         <button id="btnFollow" class="btn-toggle" type="button" aria-pressed="true" title="재생할 때 현재 위치를 따라갑니다">◎ 자동 추적</button>
@@ -208,6 +209,6 @@
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="demo-data.js"></script>
 <script src="exif.js"></script>
-<script src="app.js?v=6"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

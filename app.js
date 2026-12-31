@@ -129,7 +129,7 @@
   var app, dropzone, fileInput, photoInput, photoFolderInput, photoJsonInput, loadProgress, loadBarFill, loadText, photoInfo, uploadNote;
   var dataBadge, statGrid, periodLabel, modeBars, monthBars, topPlaces, dayList, dayCount, legend, sidebar;
   var hudDate, hudTime, hudMode, hudPlace, hudKm, timeLabel, scrubber, progLabel, speedHint;
-  var btnPlay, btnAll, monthSel, daySel, btnFollow, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos;
+  var btnPlay, btnAll, monthSel, daySel, btnFollow, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos, zoomSel;
 
   // ---------- map globals ----------
   var map = null, canvas = null, cctx = null, canvasW = 0, canvasH = 0, canvasDpr = 0;
@@ -1148,6 +1148,32 @@
     btnFollow.setAttribute('aria-pressed', state.follow ? 'true' : 'false');
     camTargetZ = null;
   }
+  // v10: 카메라 줌 배수 변경 (0.5× / 1× 기본 / 2× / 4×) — 자동 추적 목표 줌과 현재 뷰에 바로 반영
+  function applyZoomMult(mult, opts) {
+    opts = opts || {};
+    var next = ZOOM_PRESETS.indexOf(mult) >= 0 ? mult : 1;
+    var prevOff = zoomOff;
+    zoomMult = next;
+    zoomOff = Math.round(Math.log(zoomMult) / Math.LN2);
+    ZOOM_OUT = V9_ZOOM_OUT - 1.0 - zoomOff;
+    if (zoomSel && parseFloat(zoomSel.value) !== zoomMult) zoomSel.value = String(zoomMult);
+    try { window.localStorage.setItem(ZOOM_KEY, String(zoomMult)); } catch (e) {}
+    camTargetZ = null;
+    var dOff = zoomOff - prevOff;
+    if (map && dOff) {
+      if (state.playing && state.follow) {
+        // 재생 중 자동 추적: 다음 프레임부터 smoothCamera가 새 배수 기준 목표로 부드럽게 이동한다
+      } else {
+        // 정지 상태: 현재 뷰 줌을 새 배수만큼 부드럽게 확대·축소 (우리 카메라 이동이라 자동 추적은 유지)
+        var zTo = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), map.getZoom() + dOff));
+        camDriving = true;
+        map.once('zoomend', function () { camDriving = false; });
+        map.setZoom(zTo, { animate: true, duration: 0.35 });
+        setTimeout(function () { camDriving = false; }, 700);
+      }
+    }
+    if (!opts.silent) scheduleDraw();
+  }
   // 나라 간 이동 = 비행(FLYING/IN_FLIGHT) 또는 500km 이상 장거리 세그먼트.
   // 이 구간은 재생 시간을 늘려 천천히 보여 준다(도보·지하철·국내 이동은 그대로).
   var LONG_MOVE_KM = 500;
@@ -1161,12 +1187,25 @@
     var s = speed || 2;
     return Math.max(FLIGHT_SHOT_MIN_MS, FLIGHT_SHOT_MS * Math.sqrt(2 / s));
   }
-  // ---- 기본 화면 2배 더 멀리 (웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위) ----
-  var ZOOM_OUT = 1.0;
+  // ---- v10: 사용자 카메라 줌 배수 (자동 추적 바로 왼쪽 컨트롤) ----
+  // 단계: 0.5× = v9 화면 그대로(-1.0), 1× = 기본(0.0, v9보다 정확히 +1.0 줌 레벨 = 가로·세로 2배 줌인),
+  //       2× = +1.0, 4× = +2.0. 배수 = 2^(줌 레벨 오프셋), localStorage에 저장해 새로고침 후에도 유지한다.
+  var ZOOM_KEY = 'timeline-map.zoom.mult.v10';
+  var ZOOM_PRESETS = [0.5, 1, 2, 4];
+  var V9_ZOOM_OUT = 1.0;
+  var zoomMult = 1, zoomOff = 0;
+  (function loadZoomPref() {
+    try {
+      var saved = parseFloat(window.localStorage.getItem(ZOOM_KEY));
+      if (ZOOM_PRESETS.indexOf(saved) >= 0) { zoomMult = saved; zoomOff = Math.round(Math.log(saved) / Math.LN2); }
+    } catch (e) {}
+  })();
+  // 유효 줌아웃: 1×에서 0.0(=v9의 1.0보다 1.0 확대), 0.5×에서 1.0(=v9), 2×에서 -1.0, 4×에서 -2.0
+  var ZOOM_OUT = V9_ZOOM_OUT - 1.0 - zoomOff; // 웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위
   // ---- 재생 속도에 맞춘 카메라 프로파일 ----
   // 속도가 빠를수록 줌을 넓게 잡아 짧은 도보·지하철이 지나갈 때마다 화면이 출렁이지 않게 한다.
-  // 기본 화면이 2배 더 멀리(ZOOM_OUT = 1) 잡히도록 모든 줌 상한과 기본 줌에서 -1.0 을 뺀다.
-  //  · 4초/일·2초/일(0.5×·1×) : 기존 시네마틱 유지, 도시 줌 상한 15.5 → 14.5
+  // p.cap은 v9(ZOOM_OUT = 1, 2배 더 멀리) 기준 값. v10은 camProfile에서 +1.0(기본 1×) + zoomOff를 더해 쓴다.
+  //  · 4초/일·2초/일(v9 값) : 도시 줌 상한 14.5 (v10 1× = 15.5)
   //  · 1초/일(2×)            : 도시 줌 상한 13.0 → 12.0
   //  · 0.5초/일(4×)          : 도시 줌 상한 11.7 → 10.7
   //  · 0.2초/일(10×)         : 도시 줌 상한 10.6 → 9.6
@@ -1183,20 +1222,23 @@
     for (i = 0; i < ZOOM_LIMITS.length; i++) { if (s <= ZOOM_LIMITS[i].maxSpeed) { p = ZOOM_LIMITS[i]; break; } }
     var day = state.period.mode === 'day';
     return {
-      cap: Math.max(1, day ? p.cap + 1.5 : p.cap),
+      // p.cap은 v9(줌아웃 1.0) 기준 값 → v10 기본(1×)은 +1.0, 사용자 배수만큼 zoomOff를 더한다
+      cap: Math.min(19, Math.max(1, (day ? p.cap + 1.5 : p.cap) + 1.0 + zoomOff)),
       zoomOutPerSec: p.zoomOutPerSec, zoomInPerSec: p.zoomInPerSec,
       tauZoomOut: p.tauZoomOut, tauZoomIn: p.tauZoomIn, zoomHyst: p.zoomHyst,
       tauPan: p.tauPan, panPerSec: p.panPerSec, panDead: p.panDead,
       flightAmp: p.flightAmp, flightEase: p.flightEase
     };
   }
-  // 비행 3단계 줌: 출발 도시(min(10.5, 상한)) → 크루즈(거리에 비례해 1.5~4.0) → 도착 도시. (기본 화면 2배 더 멀리 = -1.0)
+  // 비행 3단계 줌: 출발 도시(1×: 11.5, 0.5×: 10.5) → 크루즈(1×: 2.5~5.0, 0.5×는 v9처럼 한 단계 더 멀리, 2×·4×는 1× 크루즈로 클램프) → 도착 도시
   // 고속 재생에서는 크루즈 줌아웃 폭(flightAmp)을 줄이고 전환 구간을 넓혀 급격히 튕기지 않게 한다.
   function flightZoom(a, T, prof) {
     var p = (a.t1 > a.t0) ? (T - a.t0) / (a.t1 - a.t0) : 0.5;
     p = Math.max(0, Math.min(1, p));
     var km = a.dist || 0;
-    var zc = Math.max(1, Math.max(2.5, Math.min(5.0, 5.25 - km * 0.0003)) - ZOOM_OUT);
+    // v10: 1× 크루즈 기준. 0.5×는 v9처럼 +1 더 멀리, 2×·4×는 사용자 확대로 대권 아크가 잘리지 않게 1× 크루즈보다 더 확대하지 않는다
+    var zcBase = Math.max(2.5, Math.min(5.0, 5.25 - km * 0.0003));
+    var zc = zoomOff > 0 ? zcBase : Math.max(1, zcBase - ZOOM_OUT);
     var zCity = Math.min(11.5 - ZOOM_OUT, prof.cap);
     var zCruise = Math.max(1, Math.min(zCity, zCity - (zCity - Math.min(zc, zCity)) * prof.flightAmp));
     var e = prof.flightEase, f;
@@ -1384,7 +1426,7 @@
       map.setView([b.minLat, b.minLng], 15 - ZOOM_OUT, { animate: false });
     } else {
       map.fitBounds([[b.minLat, b.minLng], [b.maxLat, b.maxLng]], { padding: [46, 46], maxZoom: 15, animate: false });
-      // 기본 화면은 2배 더 멀리: 웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위
+      // ZOOM_OUT(0.5× 1.0 · 1× 기본 0.0 · 2× -1.0 · 4× -2.0)만큼 맞춤 줌을 이동
       map.setView(map.getCenter(), Math.max(map.getMinZoom(), map.getZoom() - ZOOM_OUT), { animate: false });
     }
     camDriving = false;
@@ -2238,6 +2280,15 @@
     }
 
     // ----- camera -----
+    zoomSel = $('zoomSel');
+    if (zoomSel) {
+      zoomSel.value = String(zoomMult);
+      zoomSel.addEventListener('change', function () {
+        var m = parseFloat(zoomSel.value);
+        applyZoomMult(m);
+        toast('카메라 줌 ' + zoomMult + '×' + (zoomMult === 1 ? ' (기본)' : ''));
+      });
+    }
     btnFollow.addEventListener('click', function () {
       setFollow(!state.follow);
       toast(state.follow ? '자동 추적을 켰어요' : '자동 추적을 껐어요');
@@ -2312,6 +2363,7 @@
       source: state.source, fileName: state.fileName, fileBytes: state.fileBytes, parseMs: state.parseMs,
       period: { mode: state.period.mode, month: state.period.month, day: state.period.day },
       domain: [state.domain.t0, state.domain.t1], t: state.t, playing: state.playing, speed: state.speed, follow: state.follow,
+      zoomMult: zoomMult, zoomOut: ZOOM_OUT, zoomOff: zoomOff,
       totalKm: d.totalKm, actCount: d.activities ? d.activities.length : 0, visitCount: d.visits ? d.visits.length : 0,
       clusterCount: d.clusters ? d.clusters.length : 0, dayCount: d.days ? d.days.length : 0, monthCount: d.months ? d.months.length : 0,
       modeCounts: modeCounts, modeKm: modeKm,
@@ -2339,6 +2391,7 @@
     play: startPlayback,
     pause: stopPlayback,
     setTime: function (t) { state.t = t; updateTimeUI(); drawCanvas(); },
+    setZoomMult: applyZoomMult,
     loadText: function (text, name) { return processTimelineText(text, { source: 'file', fileName: name || 'inline.json', fileBytes: text.length }, ++loadSeq); },
     loadDemo: loadDemo,
     focusCluster: focusCluster,

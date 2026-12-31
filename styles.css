@@ -374,6 +374,9 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   font-size:12.5px;font-weight:650;color:var(--dim);white-space:nowrap;
 }
 .btn-toggle[aria-pressed="true"]{background:rgba(110,231,160,.13);border-color:rgba(110,231,160,.45);color:#9df0bf}
+.zoom-ctl{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;min-width:0}
+.zoom-label{font-size:11px;font-weight:600;color:var(--muted);white-space:nowrap;letter-spacing:-.01em}
+.playbar .zoom-ctl select{height:38px;width:auto;padding:0 21px 0 9px;font-size:12.5px;font-weight:650;background-position:right 5px center}
 .view{margin-left:auto}
 
 /* ---------- Toast ---------- */
@@ -420,6 +423,8 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   .btn-play{width:40px;height:40px}
   .btn-ctrl{width:36px;height:36px}
   .seg-btn,.btn-toggle,.playbar select{height:36px}
+  .zoom-label{display:none}
+  .playbar .zoom-ctl select{height:36px;padding:0 19px 0 7px;font-size:12px}
   .legend{display:none}
   .leaflet-control-scale{display:none}
   .leaflet-control-attribution{font-size:9px!important;max-width:calc(100vw - 56px);white-space:normal;line-height:1.35}
@@ -459,7 +464,10 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   .btn-play{width:36px;height:36px}
   .speed button{min-width:34px;padding:0 5px;height:32px}
   .speed-label{font-size:10.5px;margin-right:0}
-  .btn-toggle{height:34px;padding:0 7px}
+  .btn-toggle{height:34px;padding:0 5px}
+  .follow-ico{display:none}
+  .ctrl-group.view .btn-fit{width:33px}
+  .playbar .zoom-ctl select{height:34px;padding:0 18px 0 5px;font-size:11.5px}
   .seg-btn,.playbar select{height:34px;font-size:12px}
   .ctrl-group{gap:4px}
   .ctrl-row{gap:5px}

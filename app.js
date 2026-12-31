@@ -209,6 +209,10 @@
   var hudDate, hudTime, hudMode, hudPlace, hudKm, hudMove, hudLoc, hudLocText, timeLabel, scrubber, progLabel, speedHint;
   var speedValue, secDown, secUp;
   var btnPlay, btnAll, monthSel, daySel, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos, zoomSel;
+  // v22: 공유 이미지 카드 / 15초 릴스 DOM
+  var shareCardEl, shareImgEl, shareVideoEl, shareLoadingEl, shareStatusEl;
+  var btnShareImg, btnShareClose, btnShareNative, btnShareSave, btnShareReplay;
+  var btnReel, btnReelCancel, reelProgressEl, reelBarFillEl, reelTextEl, reelDoneEl, reelSizeEl, btnReelShare, btnReelSave, btnReelBackImg, reelNoteEl;
 
   // ---------- map globals ----------
   var map = null, canvas = null, cctx = null, canvasW = 0, canvasH = 0, canvasDpr = 0;
@@ -1560,6 +1564,7 @@
         state.outro = null;
         stopPlayback();
         drawCanvas();
+        openShareCard(); // v22: 엔딩 아웃트로 완료 → SNS 공유 이미지 카드 자동 표시
         return;
       }
       rafId = requestAnimationFrame(tick);
@@ -1724,9 +1729,10 @@
   var camDriving = false; // 우리가 setView로 움직이는 중인지(사용자 조작과 구분)
   var camTargetZ = null;  // 히스테리시스가 적용된 줌 목표
   // v21: 카메라 팬(중심 lat/lng) 부드러운 지수 이징 — alpha = 1 - exp(-dt/tau)
-  //  평소 TAU_PAN_MS=120ms(60fps 프레임당 ~13%, 0.25초에 ~88% 수렴), 나라 이동(비행·≥500km)은 90ms로 더 빠르게.
-  //  커서가 화면 중심에서 뷰포트 최소변의 18%를 넘지 않도록 소프트 클램프(프레임 지연 여유를 둬 17%에서 클램프), 25% 넘는 급점프는 즉시 스냅.
-  var TAU_PAN_MS = 120, TAU_PAN_FLIGHT_MS = 90, PAN_CLAMP_FRAC = 0.17, PAN_SNAP_FRAC = 0.25;
+  // v22: 90% → 80% 느낌으로 완화 — 평소 TAU_PAN_MS=200ms(60fps 프레임당 ~8%, 0.25초에 ~72% 수렴),
+  //  나라 이동(비행·≥500km)은 TAU_PAN_FLIGHT_MS=140ms로 조금 더 빠르게.
+  //  커서가 화면 중심에서 뷰포트 최소변의 22%를 넘지 않도록 소프트 클램프(프레임 지연 여유를 둬 22%에서 클램프), 30% 넘는 급점프는 즉시 스냅.
+  var TAU_PAN_MS = 200, TAU_PAN_FLIGHT_MS = 140, PAN_CLAMP_FRAC = 0.22, PAN_SNAP_FRAC = 0.30;
   // v21: 즉시 정중앙 동기화(재생 시작·일시정지·스크러버 이동·초기화·엔딩 아웃트로 진입)
   function snapCameraToCursor() {
     if (!map || !state.data) return false;
@@ -1773,9 +1779,9 @@
     var nZ = z + dZ;
     if (Math.abs(nZ - tz) < 0.01) nZ = tz;
 
-    // --- 2) 팬: v21 부드러운 지수 이징 추적 — 중심을 현재 위치로 약 90% 느낌으로 따라간다 ---
+    // --- 2) 팬: v21 부드러운 지수 이징 추적 — v22에서 80% 느낌으로 완화(TAU_PAN_MS 200 · FLIGHT 140) ---
     // 매 프레임 중심 = 현재 위치로 하드 스냅하지 않고 alpha=1-exp(-dt/tau)로 이징,
-    // 커서가 중심에서 뷰포트 최소변의 18%를 넘지 않게 소프트 클램프(17%에서 클램프 · 급점프는 25% 초과 시 즉시 스냅).
+    // 커서가 중심에서 뷰포트 최소변의 22%를 넘지 않게 소프트 클램프(30% 초과 급점프는 즉시 스냅).
     // (경도는 현재 중심과 가장 가까운 ±360 사본으로 이어 붙여 날짜변경선에서도 튀지 않게 한다)
     var tgtLng = cur.lng;
     while (tgtLng - c.lng > 180) tgtLng -= 360;
@@ -1798,7 +1804,7 @@
       var pT = map.project([tLat, tLng], nZ);
       var ox = pCur.x - pT.x, oy = pCur.y - pT.y;
       var offD = Math.sqrt(ox * ox + oy * oy);
-      if (offD > minDim * PAN_CLAMP_FRAC) { // 소프트 클램프: 커서가 화면 중심에서 18% 이상 벗어나지 않게(17%에서 클램프)
+      if (offD > minDim * PAN_CLAMP_FRAC) { // 소프트 클램프: 커서가 화면 중심에서 22% 이상 벗어나지 않게(22%에서 클램프)
         var kk = (minDim * PAN_CLAMP_FRAC) / offD;
         var cl = map.unproject(L.point(pCur.x - ox * kk, pCur.y - oy * kk), nZ);
         tLat = cl.lat; tLng = cl.lng;
@@ -2498,6 +2504,14 @@
 
   function applyDataset(data, meta, ms, seq) {
     if (seq !== undefined && seq !== loadSeq) return; // 더 최신 로드가 시작됨 — 오래된 결과 무시
+    // v22: 새 데이터가 열리면 열려 있던 공유 카드·릴스·캐시를 정리
+    if (shareState.open) closeShareCard();
+    if (reel.status === 'recording') cancelReel(true);
+    clearReelPreview();
+    if (shareState.url) { try { URL.revokeObjectURL(shareState.url); } catch (eS) {} shareState.url = ''; }
+    shareState.cardKey = ''; shareState.blob = null; shareState.canvas = null; shareState.blobBytes = 0; shareState.model = null; shareState.reelPreview = false;
+    shareTileBg = { key: '', canvas: null, usedTiles: false, tileCount: 0 };
+    if (reel.status !== 'recording') { reel.status = 'idle'; reel.progress = 0; if (btnReel) updateReelUi('idle'); }
     state.data = data;
     state.source = meta.source;
     state.fileName = meta.fileName || '';
@@ -2955,6 +2969,1125 @@
     }
   }
 
+
+  // =====================================================================
+  // v22: 엔딩 SNS 공유 이미지 카드(1080×1920) + 15초 요약 릴스(MediaRecorder)
+  //  - 100% 브라우저 안에서 생성 · 외부 서버 업로드 0건
+  //  - 지도 타일은 crossOrigin='anonymous'로 시도하고, 로드 실패·tainted 감지 시
+  //    다크 벡터 배경(격자 그리드) + 네온 경로 + 지명만 그려 toBlob()이 절대 실패하지 않게 한다.
+  // =====================================================================
+  var SHARE_W = 1080, SHARE_H = 1920;
+  var SHARE_MAP_RECT = { x: 56, y: 348, w: 968, h: 928 };
+  var SHARE_STATS_Y = 1314, SHARE_STATS_H = 224;
+  var SHARE_TOP_Y = 1570, SHARE_TOP_H = 250;
+  var REEL_MS = 15000, REEL_PLAY_MS = 11000, REEL_ZOOM_MS = 13000, REEL_FPS = 30;
+  var REEL_MIMES = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+
+  var shareState = {
+    open: false, key: '', model: null, blob: null, url: '', canvas: null, cardKey: '',
+    usedTiles: false, tileCount: 0, blobBytes: 0, mime: 'image/png', genMs: 0, busy: false, seq: 0, reelPreview: false
+  };
+  var shareTileBg = { key: '', canvas: null, usedTiles: false, tileCount: 0 };
+  var reel = {
+    status: 'idle', progress: 0, blob: null, url: '', mime: '', type: '', ext: 'webm', size: 0,
+    cancel: false, timer: 0, rec: null, stream: null, frames: 0, startedAt: 0, error: '', chunks: [], rs: null
+  };
+
+  function fmtYmdDot(ms) { var d = new Date(ms); return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()); }
+  function fmtYmdKor(ms) { var d = new Date(ms); return d.getFullYear() + '. ' + (d.getMonth() + 1) + '. ' + d.getDate() + '. ' + WD[d.getDay()]; }
+  function mercX(lng) { return (lng + 180) / 360; }
+  function mercY(lat) { var s = Math.sin(lat * Math.PI / 180); s = Math.max(-0.99999, Math.min(0.99999, s)); return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI); }
+  function smooth01(x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); }
+  function lerpN(a, b, t) { return a + (b - a) * t; }
+
+  function fitFontSize(ctx, text, maxW, weight, size, family) {
+    var s = size, fam = family || FONT;
+    while (s > 20) {
+      ctx.font = weight + ' ' + s + 'px ' + fam;
+      if (ctx.measureText(text).width <= maxW) break;
+      s -= 2;
+    }
+    return s;
+  }
+  function truncateText(ctx, text, maxW) {
+    if (ctx.measureText(text).width <= maxW) return text;
+    var t = String(text);
+    while (t.length > 1 && ctx.measureText(t + '…').width > maxW) t = t.slice(0, -1);
+    return t + '…';
+  }
+
+  // 클러스터의 공유용 지명: 명시적 이름(집 제외 ON이면 집 이름 숨김) 우선, 없으면 내장 지명 테이블
+  function shareClusterLabel(c) {
+    if (!c) return '';
+    if (state.homeExcluded && isHomeCluster(c)) return '';
+    var base = placeNameAt(c.lat, c.lng);
+    var sub = clusterSubName(c);
+    var label = sub || base || '';
+    if (state.homeExcluded && isHomeLabel(label)) return '';
+    return label;
+  }
+
+  function collectShareModel() {
+    if (!state.data) return null;
+    var d = state.data, dom = state.domain, i;
+    var b = routeDrawBounds();
+    if (!b) return null;
+    var ps = computeStats();
+    var acts = [];
+    for (i = 0; i < d.activities.length; i++) {
+      var a = d.activities[i];
+      if (a.t1 <= dom.t0 || a.t0 >= dom.t1) continue;
+      if (state.hidden[a.mode]) continue;
+      if (!a.pts || a.pts.length < 2) continue;
+      acts.push(a);
+    }
+    // 집 제외를 반영한 주요 방문 지명 Top 3 — 같은 지명(예: 서울 관악구)은 방문 횟수를 합산해 중복 없이
+    var grouped = {}, order = [], vis = visibleClusters();
+    for (i = 0; i < vis.length; i++) {
+      var c = vis[i];
+      if (state.homeExcluded && isHomeCluster(c)) continue;
+      var label = shareClusterLabel(c);
+      if (!label) continue;
+      if (state.homeExcluded && label.indexOf('집') >= 0) continue; // 집 제외 ON이면 '집' 글자 자체를 넣지 않는다
+      var g = grouped[label];
+      if (!g) { g = grouped[label] = { label: label, count: 0, lat: c.lat, lng: c.lng, best: 0 }; order.push(g); }
+      g.count += (c.count || 0);
+      if ((c.count || 0) > g.best) { g.best = c.count || 0; g.lat = c.lat; g.lng = c.lng; }
+    }
+    order.sort(function (p, q) { return q.count - p.count || q.best - p.best; });
+    var top3 = order.slice(0, 3).map(function (g2) { return { label: g2.label, count: g2.count, lat: g2.lat, lng: g2.lng }; });
+
+    var t0 = dom.t0, t1 = dom.t1;
+    var y0 = new Date(t0).getFullYear(), y1 = new Date(t1).getFullYear();
+    var title = y0 === y1 ? (y0 + ' 나의 이동 기록') : (y0 + '–' + y1 + ' 나의 이동 기록');
+    var period = fmtYmdDot(t0) + ' — ' + fmtYmdDot(t1);
+    var start = acts.length ? acts[0].pts[0] : null;
+    var lastAct = acts.length ? acts[acts.length - 1] : null;
+    var end = lastAct ? lastAct.pts[lastAct.pts.length - 1] : null;
+    return {
+      key: [state.source, state.fileBytes, state.period.mode, state.period.month || '', state.period.day || '', t0, t1,
+        JSON.stringify(state.hidden), state.homeExcluded ? 1 : 0, Object.keys(state.manualHomes).sort().join(','), tileStyle].join('|'),
+      title: title, period: period, t0: t0, t1: t1, year: y0 === y1 ? String(y0) : (y0 + '–' + y1),
+      km: ps.km, kmText: fmtKm(ps.km), recDays: ps.recDays, moveCount: ps.actCount, moveCountText: ps.actCount.toLocaleString('en-US'),
+      top3: top3, bounds: b, acts: acts, start: start, end: end, homeExcluded: !!state.homeExcluded
+    };
+  }
+
+  function shareProjection(b, rect) {
+    var pad = 64;
+    var cLng = (b.centerLng != null) ? b.centerLng : ((b.minLng + b.maxLng) / 2);
+    var x0 = mercX(b.minLng), x1 = mercX(b.maxLng);
+    var y0 = mercY(b.maxLat), y1 = mercY(b.minLat);
+    var dx = Math.max(1e-9, x1 - x0), dy = Math.max(1e-9, y1 - y0);
+    var availW = rect.w - pad * 2, availH = rect.h - pad * 2;
+    var scale = Math.min(availW / dx, availH / dy);
+    var z = Math.log(scale / 256) / Math.LN2;
+    if (!isFinite(z)) z = 10;
+    var zc = Math.max(0, Math.min(14.6, z));
+    if (Math.abs(zc - z) > 1e-9) scale = 256 * Math.pow(2, zc);
+    var cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    var ox = rect.x + rect.w / 2 - cx * scale;
+    var oy = rect.y + rect.h / 2 - cy * scale;
+    return {
+      rect: rect, scale: scale, zoom: zc, ox: ox, oy: oy, cx: cx, cy: cy, cLng: cLng,
+      project: function (lat, lng) { return [ox + mercX(lng) * scale, oy + mercY(lat) * scale]; }
+    };
+  }
+
+  function prepareShareGeometry(model) {
+    if (model._prepared) return model;
+    var proj = shareProjection(model.bounds, SHARE_MAP_RECT);
+    model.proj = proj;
+    var groups = {}, fitActs = [], cLng = proj.cLng, i, j;
+    for (i = 0; i < model.acts.length; i++) {
+      var a = model.acts[i];
+      var midLng = (a.minLng + a.maxLng) / 2;
+      var shift = Math.round((cLng - midLng) / 360) * 360;
+      var pts = a.pts, n = pts.length, arr = new Array(n);
+      var P2 = Path2D;
+      var p2 = new P2();
+      for (j = 0; j < n; j++) {
+        var pt = pts[j];
+        var xy = proj.project(pt[0], pt[1] + shift);
+        var tt = pt[2] != null ? pt[2] : (a.t0 + (a.t1 - a.t0) * (n > 1 ? j / (n - 1) : 0));
+        arr[j] = [xy[0], xy[1], tt];
+        if (j === 0) p2.moveTo(xy[0], xy[1]); else p2.lineTo(xy[0], xy[1]);
+      }
+      var grp = groups[a.mode] || (groups[a.mode] = new P2());
+      grp.addPath(p2);
+      fitActs.push({ a: a, mode: a.mode, t0: a.t0, t1: a.t1, dist: a.dist || 0, long: isLongMove(a), pts: arr, path: p2 });
+    }
+    var tops = [];
+    for (i = 0; i < model.top3.length; i++) {
+      var t = model.top3[i];
+      var sh = Math.round((cLng - t.lng) / 360) * 360;
+      var txy = proj.project(t.lat, t.lng + sh);
+      tops.push({ label: t.label, count: t.count, x: txy[0], y: txy[1] });
+    }
+    var st = null, en = null;
+    if (model.start) { var sshift = Math.round((cLng - model.start[1]) / 360) * 360; st = proj.project(model.start[0], model.start[1] + sshift); }
+    if (model.end) { var eshift = Math.round((cLng - model.end[1]) / 360) * 360; en = proj.project(model.end[0], model.end[1] + eshift); }
+    model.fitPaths = groups;
+    model.fitActs = fitActs;
+    model.topPts = tops;
+    model.startPt = st;
+    model.endPt = en;
+    var cum = 0, reelActs = [];
+    for (i = 0; i < fitActs.length; i++) {
+      var fa = fitActs[i];
+      var w = fa.long ? 2.4 : 1;
+      cum += w;
+      reelActs.push({ fa: fa, w: w, start: cum - w, end: cum });
+    }
+    model.reelActs = reelActs;
+    model.reelTotalW = cum || 1;
+    model._prepared = true;
+    return model;
+  }
+
+  function shareLatLngFromFit(model, fx, fy) {
+    var p = model.proj;
+    var mx = (fx - p.ox) / p.scale, my = (fy - p.oy) / p.scale;
+    var lng = mx * 360 - 180;
+    while (lng > 180) lng -= 360;
+    while (lng < -180) lng += 360;
+    var n = (0.5 - my) * 4 * Math.PI;
+    var s = Math.tanh(n / 2);
+    var lat = Math.asin(Math.max(-1, Math.min(1, s))) * 180 / Math.PI;
+    return [lat, lng];
+  }
+
+  // ---------- CORS 안전 타일 배경 (실패/tainted 시 null → 벡터 폴백) ----------
+  function loadShareImgCors(url, timeout) {
+    return new Promise(function (resolve) {
+      var img = new Image(), done = false;
+      var to = setTimeout(function () { if (done) return; done = true; resolve(null); }, timeout);
+      try { img.crossOrigin = 'anonymous'; } catch (e) {}
+      img.onload = function () { if (done) return; done = true; clearTimeout(to); resolve(img); };
+      img.onerror = function () { if (done) return; done = true; clearTimeout(to); resolve(null); };
+      img.src = url;
+    });
+  }
+
+  function loadShareTileBg(model) {
+    var key = model.key;
+    if (shareTileBg && shareTileBg.key === key) return Promise.resolve(shareTileBg);
+    var rect = SHARE_MAP_RECT, proj = model.proj;
+    var bgW = Math.round(rect.w * 2), bgH = Math.round(rect.h * 2);
+    var originMercX = (rect.x - proj.ox) / proj.scale, originMercY = (rect.y - proj.oy) / proj.scale;
+    var spanX = rect.w / proj.scale, spanY = rect.h / proj.scale;
+    var tz = Math.max(0, Math.min(15, Math.round(Math.log(proj.scale * 2 / 256) / Math.LN2)));
+    var plan = null, tries, cols, rows, x0, x1, y0, y1, n;
+    for (tries = 0; tries < 5; tries++) {
+      n = Math.pow(2, tz);
+      x0 = Math.floor(originMercX * n); x1 = Math.floor((originMercX + spanX) * n);
+      y0 = Math.max(0, Math.floor(originMercY * n)); y1 = Math.min(n - 1, Math.floor((originMercY + spanY) * n));
+      cols = x1 - x0 + 1; rows = y1 - y0 + 1;
+      if (cols * rows <= 24 || tz === 0) { plan = { tz: tz, n: n, x0: x0, x1: x1, y0: y0, y1: y1 }; break; }
+      tz--;
+    }
+    if (!plan) return Promise.resolve({ key: key, canvas: null, usedTiles: false, tileCount: 0 });
+    var jobs = [], tx, ty;
+    for (ty = plan.y0; ty <= plan.y1; ty++) {
+      for (tx = plan.x0; tx <= plan.x1; tx++) {
+        var wx = ((tx % plan.n) + plan.n) % plan.n;
+        jobs.push({ tx: tx, ty: ty, url: ESRI + 'Canvas/World_Dark_Gray_Base/MapServer/tile/' + plan.tz + '/' + ty + '/' + wx });
+      }
+    }
+    return Promise.all(jobs.map(function (j) { return loadShareImgCors(j.url, 1500); })).then(function (imgs) {
+      var i, ok = true;
+      for (i = 0; i < imgs.length; i++) if (!imgs[i]) { ok = false; break; }
+      if (!ok) { var f0 = { key: key, canvas: null, usedTiles: false, tileCount: 0 }; shareTileBg = f0; return f0; }
+      var bg = document.createElement('canvas'); bg.width = bgW; bg.height = bgH;
+      var bx = bg.getContext('2d');
+      bx.fillStyle = '#232227'; bx.fillRect(0, 0, bgW, bgH);
+      var bgScale = proj.scale * 2;
+      for (i = 0; i < jobs.length; i++) {
+        var job = jobs[i];
+        var dx = (job.tx / plan.n - originMercX) * bgScale;
+        var dy = (job.ty / plan.n - originMercY) * bgScale;
+        var dw = bgScale / plan.n, dh = bgScale / plan.n;
+        try { bx.drawImage(imgs[i], dx, dy, dw + 0.6, dh + 0.6); }
+        catch (e) { var f1 = { key: key, canvas: null, usedTiles: false, tileCount: 0 }; shareTileBg = f1; return f1; }
+      }
+      var tainted = false;
+      try { bx.getImageData(0, 0, 1, 1); } catch (e2) { tainted = true; }
+      if (tainted) { var f2 = { key: key, canvas: null, usedTiles: false, tileCount: 0, tainted: true }; shareTileBg = f2; return f2; }
+      var res = { key: key, canvas: bg, usedTiles: true, tileCount: jobs.length, tz: plan.tz, cols: plan.x1 - plan.x0 + 1, rows: plan.y1 - plan.y0 + 1, bgScale: bgScale, originMercX: originMercX, originMercY: originMercY };
+      shareTileBg = res;
+      return res;
+    });
+  }
+
+  // ---------- 공유 카드 페인트 ----------
+  function paintShareBase(ctx) {
+    var g = ctx.createLinearGradient(0, 0, 0, SHARE_H);
+    g.addColorStop(0, '#0a101b'); g.addColorStop(0.55, '#070c14'); g.addColorStop(1, '#05080e');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, SHARE_W, SHARE_H);
+    var rg = ctx.createRadialGradient(880, 250, 0, 880, 250, 900);
+    rg.addColorStop(0, 'rgba(79,163,255,.18)'); rg.addColorStop(1, 'rgba(79,163,255,0)');
+    ctx.fillStyle = rg; ctx.fillRect(0, 0, SHARE_W, SHARE_H);
+    var rg2 = ctx.createRadialGradient(130, 1560, 0, 130, 1560, 820);
+    rg2.addColorStop(0, 'rgba(255,209,102,.11)'); rg2.addColorStop(1, 'rgba(255,209,102,0)');
+    ctx.fillStyle = rg2; ctx.fillRect(0, 0, SHARE_W, SHARE_H);
+    // 은은한 도트 텍스처
+    ctx.fillStyle = 'rgba(255,255,255,.035)';
+    var gx, gy;
+    for (gy = 30; gy < SHARE_H; gy += 54) {
+      for (gx = 30; gx < SHARE_W; gx += 54) { ctx.fillRect(gx, gy, 2, 2); }
+    }
+  }
+
+  function paintShareHeader(ctx, model) {
+    ctx.save();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = '800 24px ' + FONT; ctx.fillStyle = '#FFD166';
+    try { ctx.letterSpacing = '5px'; } catch (e) {}
+    ctx.fillText('TIMELINE MAP', 64, 104);
+    try { ctx.letterSpacing = '0px'; } catch (e2) {}
+    var ts = fitFontSize(ctx, model.title, 952, '900', 88);
+    ctx.font = '900 ' + ts + 'px ' + FONT; ctx.fillStyle = '#F5F9FF';
+    ctx.fillText(model.title, 64, 220);
+    ctx.font = '600 36px ' + FONT; ctx.fillStyle = '#9fb0c5';
+    ctx.fillText(model.period, 64, 286);
+    ctx.fillStyle = 'rgba(255,255,255,.08)'; ctx.fillRect(64, 316, 952, 2);
+    ctx.restore();
+  }
+
+  function paintShareFooter(ctx) {
+    ctx.save();
+    ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+    ctx.font = '600 22px ' + FONT; ctx.fillStyle = 'rgba(147,163,184,.75)';
+    ctx.fillText('브라우저에서만 처리 · 서버 전송 없음', 64, 1880);
+    ctx.textAlign = 'right';
+    ctx.font = '800 25px ' + FONT; ctx.fillStyle = 'rgba(255,209,102,.9)';
+    ctx.fillText('timeline-map', 1016, 1880);
+    ctx.restore();
+  }
+
+  function drawShareGraticule(ctx, model, cam, tx, ty, rect, alpha) {
+    var proj = model.proj;
+    var screenScale = proj.scale * cam.k;
+    var steps = [1 / 4, 1 / 8, 1 / 16, 1 / 32, 1 / 64, 1 / 128, 1 / 256, 1 / 512, 1 / 1024, 1 / 2048, 1 / 4096, 1 / 8192, 1 / 16384, 1 / 32768];
+    var step = steps[steps.length - 1], i;
+    for (i = 0; i < steps.length; i++) { if (steps[i] * screenScale >= 110) { step = steps[i]; break; } }
+    var denom = cam.k * proj.scale;
+    var bx = tx + cam.k * proj.ox, by = ty + cam.k * proj.oy;
+    var mx0 = (rect.x - bx) / denom, mx1 = (rect.x + rect.w - bx) / denom;
+    var my0 = (rect.y - by) / denom, my1 = (rect.y + rect.h - by) / denom;
+    ctx.save();
+    ctx.setTransform(cam.k, 0, 0, cam.k, tx, ty);
+    ctx.strokeStyle = 'rgba(255,255,255,' + alpha + ')';
+    ctx.lineWidth = 1.5 / cam.k;
+    ctx.beginPath();
+    var m, fx, fy;
+    for (m = Math.ceil(mx0 / step) * step; m <= mx1; m += step) {
+      fx = proj.ox + m * proj.scale;
+      ctx.moveTo(fx, proj.oy + my0 * proj.scale);
+      ctx.lineTo(fx, proj.oy + my1 * proj.scale);
+    }
+    for (m = Math.ceil(my0 / step) * step; m <= my1; m += step) {
+      fy = proj.oy + m * proj.scale;
+      ctx.moveTo(proj.ox + mx0 * proj.scale, fy);
+      ctx.lineTo(proj.ox + mx1 * proj.scale, fy);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function strokeSharePaths(ctx, paths, k, dense) {
+    var aG = dense ? 0.07 : 0.16, aM = dense ? 0.20 : 0.40, aC = dense ? 0.62 : 0.95;
+    var m, has = false;
+    for (m in paths) { if (Object.prototype.hasOwnProperty.call(paths, m)) { has = true; break; } }
+    if (!has) return;
+    ctx.save();
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    for (m in paths) {
+      if (!Object.prototype.hasOwnProperty.call(paths, m)) continue;
+      var col = (MODE_MAP[m] || MODE_MAP.other).color;
+      var fl = (m === 'flight');
+      ctx.strokeStyle = col;
+      ctx.globalAlpha = aG; ctx.lineWidth = (fl ? 12 : 16) / k; ctx.stroke(paths[m]);
+      ctx.globalAlpha = aM; ctx.lineWidth = (fl ? 6.5 : 8) / k; ctx.stroke(paths[m]);
+      ctx.globalAlpha = aC; ctx.lineWidth = (fl ? 2.4 : 3.2) / k; ctx.stroke(paths[m]);
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawShareTrail(ctx, trail, cam, tx, ty, color, now) {
+    if (!trail || trail.length < 2) return;
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (var i = 1; i < trail.length; i++) {
+      var a = trail[i - 1], b = trail[i];
+      var age = 1 - (now - b.t) / 900;
+      if (age <= 0) continue;
+      if (age > 1) age = 1;
+      var ax = tx + cam.k * a.x, ay = ty + cam.k * a.y, bx = tx + cam.k * b.x, by = ty + cam.k * b.y;
+      ctx.strokeStyle = color; ctx.globalAlpha = 0.14 + 0.44 * age; ctx.lineWidth = 4 + 10 * age;
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+      ctx.strokeStyle = '#ffffff'; ctx.globalAlpha = 0.2 + 0.65 * age; ctx.lineWidth = 1.5 + 2.5 * age;
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawShareCursor(ctx, x, y, color, pulse, alpha) {
+    if (alpha <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    var g = ctx.createRadialGradient(x, y, 0, x, y, 74);
+    g.addColorStop(0, hexA(color, 0.55)); g.addColorStop(0.45, hexA(color, 0.22)); g.addColorStop(1, hexA(color, 0));
+    ctx.beginPath(); ctx.fillStyle = g; ctx.arc(x, y, 74, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y, 15 + pulse * 18, 0, TAU);
+    ctx.strokeStyle = hexA(color, +(0.78 * (1 - pulse)).toFixed(3)); ctx.lineWidth = 3; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, 13, 0, TAU);
+    ctx.fillStyle = '#ffffff'; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(6,10,16,.9)'; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, 6.5, 0, TAU);
+    ctx.fillStyle = color; ctx.fill();
+    ctx.restore();
+  }
+
+  function drawSharePinLabel(ctx, pt, text, color, cam, tx, ty, rect, placed) {
+    var sx = tx + cam.k * pt[0], sy = ty + cam.k * pt[1];
+    if (!(sx > rect.x + 30 && sx < rect.x + rect.w - 30 && sy > rect.y + 30 && sy < rect.y + rect.h - 30)) return;
+    ctx.beginPath(); ctx.arc(sx, sy, 13, 0, TAU); ctx.fillStyle = 'rgba(6,10,16,.85)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(sx, sy, 9, 0, TAU); ctx.fillStyle = color; ctx.fill();
+    ctx.beginPath(); ctx.arc(sx, sy, 3.2, 0, TAU); ctx.fillStyle = '#ffffff'; ctx.fill();
+    ctx.font = '700 24px ' + FONT;
+    var tw = ctx.measureText(text).width, pw = tw + 24, ph = 38;
+    var tries = [
+      [sx + 18, sy - ph / 2], [sx - 18 - pw, sy - ph / 2],
+      [sx - pw / 2, sy - 18 - ph], [sx - pw / 2, sy + 18]
+    ];
+    for (var i = 0; i < tries.length; i++) {
+      var lx = tries[i][0], ly = tries[i][1];
+      if (lx < rect.x + 12 || lx + pw > rect.x + rect.w - 12 || ly < rect.y + 12 || ly + ph > rect.y + rect.h - 12) continue;
+      var box = [lx, ly, lx + pw, ly + ph], hit = false;
+      for (var j = 0; j < placed.length; j++) {
+        var p = placed[j];
+        if (!(box[0] > p[2] || box[2] < p[0] || box[1] > p[3] || box[3] < p[1])) { hit = true; break; }
+      }
+      if (hit) continue;
+      placed.push(box);
+      roundRect(ctx, lx, ly, pw, ph, 11);
+      ctx.fillStyle = 'rgba(8,13,21,.86)'; ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = hexA(color, 0.55); ctx.stroke();
+      ctx.fillStyle = '#EEF4FC'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(text, lx + 12, ly + ph / 2 + 1);
+      ctx.textBaseline = 'alphabetic';
+      return;
+    }
+  }
+
+  function drawShareMapLabels(ctx, model, cam, tx, ty, rect, la, ma) {
+    ctx.save();
+    var placed = [];
+    function inside(sx, sy) { return sx > rect.x + 28 && sx < rect.x + rect.w - 28 && sy > rect.y + 28 && sy < rect.y + rect.h - 28; }
+    if (la > 0 && model.topPts) {
+      ctx.globalAlpha = la;
+      for (var i = 0; i < model.topPts.length; i++) {
+        var t = model.topPts[i];
+        var sx = tx + cam.k * t.x, sy = ty + cam.k * t.y;
+        if (!inside(sx, sy)) continue;
+        ctx.font = '700 26px ' + FONT;
+        var label = t.label;
+        if (ctx.measureText(label).width > 300) label = truncateText(ctx, label, 300);
+        var tw = ctx.measureText(label).width, pw = tw + 30, ph = 42;
+        var tries = [[sx + 18, sy - ph / 2], [sx - 18 - pw, sy - ph / 2], [sx - pw / 2, sy - 18 - ph], [sx - pw / 2, sy + 18]];
+        var done = false;
+        for (var ti = 0; ti < tries.length && !done; ti++) {
+          var lx = tries[ti][0], ly = tries[ti][1];
+          if (lx < rect.x + 14 || lx + pw > rect.x + rect.w - 14 || ly < rect.y + 14 || ly + ph > rect.y + rect.h - 14) continue;
+          var box = [lx, ly, lx + pw, ly + ph], hit = false;
+          for (var j = 0; j < placed.length; j++) {
+            var p = placed[j];
+            if (!(box[0] > p[2] || box[2] < p[0] || box[1] > p[3] || box[3] < p[1])) { hit = true; break; }
+          }
+          if (hit) continue;
+          placed.push(box);
+          ctx.beginPath(); ctx.arc(sx, sy, 7, 0, TAU); ctx.fillStyle = '#FFD166'; ctx.fill();
+          ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(6,10,16,.9)'; ctx.stroke();
+          roundRect(ctx, lx, ly, pw, ph, 12);
+          ctx.fillStyle = 'rgba(8,13,21,.84)'; ctx.fill();
+          ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(255,255,255,.16)'; ctx.stroke();
+          ctx.fillStyle = '#EEF4FC'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+          ctx.fillText(label, lx + 15, ly + ph / 2 + 1);
+          ctx.textBaseline = 'alphabetic';
+          done = true;
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+    if (ma > 0) {
+      ctx.globalAlpha = ma;
+      if (model.startPt) drawSharePinLabel(ctx, model.startPt, '출발', '#6EE7A0', cam, tx, ty, rect, placed);
+      if (model.endPt) drawSharePinLabel(ctx, model.endPt, '도착', '#FFD166', cam, tx, ty, rect, placed);
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
+  function paintShareMapPanel(ctx, model, assets, o) {
+    o = o || {};
+    var rect = SHARE_MAP_RECT;
+    var rcx = rect.x + rect.w / 2, rcy = rect.y + rect.h / 2;
+    var cam = o.camera || { k: 1, cx: rcx, cy: rcy };
+    var tx = rcx - cam.k * cam.cx, ty = rcy - cam.k * cam.cy;
+    var hasTiles = !!(assets && assets.tileBg);
+    ctx.save();
+    roundRect(ctx, rect.x, rect.y, rect.w, rect.h, 40);
+    ctx.clip();
+    var g = ctx.createLinearGradient(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+    g.addColorStop(0, '#0c1828'); g.addColorStop(1, '#091019');
+    ctx.fillStyle = g; ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    drawShareGraticule(ctx, model, cam, tx, ty, rect, hasTiles ? 0.04 : 0.075);
+    if (hasTiles) {
+      ctx.save();
+      ctx.setTransform(cam.k, 0, 0, cam.k, tx, ty);
+      ctx.imageSmoothingEnabled = true;
+      try { ctx.imageSmoothingQuality = 'high'; } catch (e) {}
+      ctx.globalAlpha = 0.96;
+      ctx.drawImage(assets.tileBg, rect.x, rect.y, rect.w, rect.h);
+      ctx.restore();
+      var og = ctx.createLinearGradient(rect.x, rect.y, rect.x, rect.y + rect.h);
+      og.addColorStop(0, 'rgba(6,10,17,.22)'); og.addColorStop(0.5, 'rgba(6,10,17,.08)'); og.addColorStop(1, 'rgba(6,10,17,.38)');
+      ctx.fillStyle = og; ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    }
+    // 경로
+    ctx.save();
+    ctx.setTransform(cam.k, 0, 0, cam.k, tx, ty);
+    if (o.reelDrawer) {
+      strokeSharePaths(ctx, o.reelDrawer.paths, cam.k, o.dense);
+      if (o.reelCursor && o.reelCursor.partialPath) {
+        var one = {}; one[o.reelCursor.partialMode] = o.reelCursor.partialPath;
+        strokeSharePaths(ctx, one, cam.k, false);
+      }
+    } else {
+      strokeSharePaths(ctx, model.fitPaths, cam.k, o.dense);
+    }
+    ctx.restore();
+    if (o.trail && o.trail.length > 1) drawShareTrail(ctx, o.trail, cam, tx, ty, o.trailColor || '#FFD166', o.trailNow || 0);
+    var la = (o.labelsAlpha == null) ? 1 : o.labelsAlpha;
+    var ma = (o.markersAlpha == null) ? 1 : o.markersAlpha;
+    if (la > 0 || ma > 0) drawShareMapLabels(ctx, model, cam, tx, ty, rect, la, ma);
+    if (o.cursor) {
+      var csx = tx + cam.k * o.cursor.x, csy = ty + cam.k * o.cursor.y;
+      drawShareCursor(ctx, csx, csy, (MODE_MAP[o.cursor.mode] || MODE_MAP.other).color, o.pulse == null ? 0.4 : o.pulse, o.cursorAlpha == null ? 1 : o.cursorAlpha);
+    }
+    var vg = ctx.createRadialGradient(rcx, rcy, Math.min(rect.w, rect.h) * 0.36, rcx, rcy, Math.max(rect.w, rect.h) * 0.72);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(3,6,11,.42)');
+    ctx.fillStyle = vg; ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.restore();
+    ctx.save();
+    roundRect(ctx, rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2, 39);
+    ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,255,255,.13)'; ctx.stroke();
+    ctx.restore();
+  }
+
+  function paintShareStats(ctx, model) {
+    var gap = 20, x0 = 56, w = (968 - gap * 2) / 3, y = SHARE_STATS_Y, h = SHARE_STATS_H;
+    var items = [
+      { label: '총 이동 거리', value: model.kmText, unit: 'km', accent: true },
+      { label: '기록일', value: String(model.recDays), unit: '일' },
+      { label: '이동 횟수', value: model.moveCountText, unit: '회' }
+    ];
+    ctx.save();
+    for (var i = 0; i < items.length; i++) {
+      var x = x0 + i * (w + gap);
+      roundRect(ctx, x, y, w, h, 34);
+      ctx.fillStyle = 'rgba(255,255,255,.045)'; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,255,255,.09)'; ctx.stroke();
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.font = '600 30px ' + FONT; ctx.fillStyle = '#93a3b8';
+      ctx.fillText(items[i].label, x + 30, y + 68);
+      var vs = 76, vw;
+      ctx.font = '700 34px ' + FONT;
+      var uw = ctx.measureText(items[i].unit).width;
+      while (vs > 44) {
+        ctx.font = '900 ' + vs + 'px ' + FONT;
+        vw = ctx.measureText(items[i].value).width;
+        if (vw + 14 + uw <= w - 60) break;
+        vs -= 4;
+      }
+      ctx.font = '900 ' + vs + 'px ' + FONT;
+      ctx.fillStyle = items[i].accent ? '#FFD166' : '#F3F7FC';
+      ctx.fillText(items[i].value, x + 30, y + 176);
+      ctx.font = '700 34px ' + FONT; ctx.fillStyle = '#9fb0c5';
+      ctx.fillText(items[i].unit, x + 30 + vw + 12, y + 176);
+    }
+    ctx.restore();
+  }
+
+  function paintShareTop3(ctx, model) {
+    var x = 56, y = SHARE_TOP_Y, w = 968, h = SHARE_TOP_H;
+    ctx.save();
+    roundRect(ctx, x, y, w, h, 34);
+    ctx.fillStyle = 'rgba(255,255,255,.035)'; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,255,255,.09)'; ctx.stroke();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = '700 30px ' + FONT; ctx.fillStyle = '#FFD166';
+    ctx.fillText('주요 방문지 TOP 3', x + 34, y + 54);
+    if (!model.top3.length) {
+      ctx.font = '600 32px ' + FONT; ctx.fillStyle = '#93a3b8';
+      ctx.fillText('방문 기록이 없어요', x + 34, y + 118);
+      ctx.restore(); return;
+    }
+    for (var i = 0; i < model.top3.length; i++) {
+      var t = model.top3[i];
+      var ry = y + 90 + i * 52;
+      ctx.beginPath(); ctx.arc(x + 54, ry, 21, 0, TAU);
+      ctx.fillStyle = i === 0 ? 'rgba(255,209,102,.22)' : 'rgba(255,255,255,.07)'; ctx.fill();
+      ctx.fillStyle = i === 0 ? '#FFD166' : '#C7D4E5';
+      ctx.font = '800 26px ' + FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(i + 1), x + 54, ry + 1);
+      var cnt = (t.count || 0).toLocaleString('en-US') + '회';
+      ctx.font = '600 28px ' + FONT; ctx.textAlign = 'right';
+      var cw = ctx.measureText(cnt).width;
+      ctx.fillStyle = '#8fa0b5'; ctx.fillText(cnt, x + w - 36, ry + 1);
+      ctx.textAlign = 'left'; ctx.fillStyle = '#EEF4FC'; ctx.font = '700 34px ' + FONT;
+      var maxW = x + w - 36 - cw - 24 - (x + 94);
+      var nm = t.label;
+      if (ctx.measureText(nm).width > maxW) nm = truncateText(ctx, nm, maxW);
+      ctx.fillText(nm, x + 94, ry + 1);
+      ctx.textBaseline = 'alphabetic';
+    }
+    ctx.restore();
+  }
+
+  function paintShareCard(ctx, model, assetCanvas) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, SHARE_W, SHARE_H);
+    paintShareBase(ctx);
+    paintShareHeader(ctx, model);
+    paintShareMapPanel(ctx, model, { tileBg: assetCanvas }, { dense: model.fitActs.length > 260, labelsAlpha: 1, markersAlpha: 1 });
+    paintShareStats(ctx, model);
+    paintShareTop3(ctx, model);
+    paintShareFooter(ctx);
+    ctx.restore();
+  }
+
+  function canvasToPngBlob(c) {
+    return new Promise(function (resolve, reject) {
+      try {
+        c.toBlob(function (b) { if (b) resolve(b); else reject(new Error('empty PNG blob')); }, 'image/png');
+      } catch (e) { reject(e); }
+    });
+  }
+
+  function buildShareCardImage(model) {
+    prepareShareGeometry(model);
+    var t0 = performance.now();
+    return loadShareTileBg(model).then(function (bgInfo) {
+      var c = document.createElement('canvas'); c.width = SHARE_W; c.height = SHARE_H;
+      paintShareCard(c.getContext('2d'), model, bgInfo.canvas);
+      return canvasToPngBlob(c).then(function (blob) {
+        return { canvas: c, blob: blob, usedTiles: !!bgInfo.usedTiles, tileCount: bgInfo.tileCount || 0, genMs: Math.round(performance.now() - t0) };
+      }, function () {
+        // tainted 등으로 실패하면 타일 없이 벡터 폴백 — toBlob() 100% 성공 보장
+        shareTileBg = { key: model.key, canvas: null, usedTiles: false, tileCount: 0 };
+        var c2 = document.createElement('canvas'); c2.width = SHARE_W; c2.height = SHARE_H;
+        paintShareCard(c2.getContext('2d'), model, null);
+        return canvasToPngBlob(c2).then(function (blob) {
+          return { canvas: c2, blob: blob, usedTiles: false, tileCount: 0, genMs: Math.round(performance.now() - t0), fallback: true };
+        });
+      });
+    });
+  }
+
+  // ---------- 공유 카드 UI ----------
+  function setShareStatus(text) {
+    if (!shareStatusEl) return;
+    shareStatusEl.textContent = text || '';
+    shareStatusEl.hidden = !text;
+  }
+
+  function applyShareImage(res) {
+    shareState.canvas = res.canvas;
+    shareState.blob = res.blob;
+    shareState.usedTiles = !!res.usedTiles;
+    shareState.tileCount = res.tileCount || 0;
+    shareState.blobBytes = res.blob.size;
+    shareState.mime = res.blob.type || 'image/png';
+    shareState.genMs = res.genMs || 0;
+    shareState.cardKey = (shareState.model && shareState.model.key) || '';
+    shareState.busy = false;
+    if (shareState.url) { try { URL.revokeObjectURL(shareState.url); } catch (e) {} }
+    shareState.url = URL.createObjectURL(res.blob);
+    shareLoadingEl.hidden = true;
+    if (!shareState.reelPreview) { shareImgEl.src = shareState.url; shareImgEl.hidden = false; }
+    btnShareNative.disabled = false; btnShareSave.disabled = false;
+    setShareStatus('');
+    updateReelUi(reel.status);
+  }
+
+  function openShareCard(opts) {
+    if (!state.data || !shareCardEl) { toast('공유할 이동 기록이 없어요'); return; }
+    if (!shareCardEl.hidden && shareState.open) { /* 이미 열려 있으면 이미지만 최신으로 */ }
+    shareState.open = true;
+    shareCardEl.hidden = false;
+    void shareCardEl.offsetWidth;
+    shareCardEl.classList.add('show');
+    resetReelForOpen();
+    var model = collectShareModel();
+    if (!model) { setShareStatus('공유할 이동 기록이 없어요'); return; }
+    prepareShareGeometry(model);
+    shareState.model = model;
+    if (shareState.cardKey === model.key && shareState.blob && shareState.canvas) {
+      shareLoadingEl.hidden = true;
+      if (!shareState.reelPreview) { shareImgEl.src = shareState.url; shareImgEl.hidden = false; }
+      btnShareNative.disabled = false; btnShareSave.disabled = false;
+      setShareStatus('');
+      updateReelUi(reel.status);
+      return;
+    }
+    shareLoadingEl.hidden = false; shareImgEl.hidden = true;
+    btnShareNative.disabled = true; btnShareSave.disabled = true;
+    btnReel.disabled = true;
+    setShareStatus('공유 이미지 만드는 중…');
+    var seq = ++shareState.seq;
+    shareState.busy = true;
+    buildShareCardImage(model).then(function (res) {
+      if (seq !== shareState.seq) return;
+      applyShareImage(res);
+    }).catch(function (err) {
+      if (seq !== shareState.seq) return;
+      shareState.busy = false;
+      shareLoadingEl.hidden = true;
+      setShareStatus('공유 이미지를 만들지 못했어요 — 잠시 후 다시 시도해 주세요');
+      if (window.console) console.warn('timeline-map share image failed', err);
+    });
+  }
+
+  function closeShareCard() {
+    if (!shareCardEl) return;
+    if (reel.status === 'recording') cancelReel(true);
+    if (shareVideoEl) { try { shareVideoEl.pause(); } catch (e) {} }
+    shareCardEl.classList.remove('show');
+    shareCardEl.hidden = true;
+    shareState.open = false;
+  }
+
+  function showShareImageAgain() {
+    shareState.reelPreview = false;
+    if (shareVideoEl) { try { shareVideoEl.pause(); } catch (e) {} shareVideoEl.hidden = true; }
+    if (shareImgEl && shareState.url) { shareImgEl.src = shareState.url; shareImgEl.hidden = false; }
+  }
+
+  function downloadBlobFile(blob, filename) {
+    var a = document.createElement('a');
+    a.download = filename;
+    a.href = URL.createObjectURL(blob);
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 6000);
+  }
+
+  function shareBlobFile(blob, filename, titleText, fallbackMsg) {
+    var file = null;
+    try { file = new File([blob], filename, { type: blob.type || 'application/octet-stream' }); } catch (e) {}
+    var canShare = false;
+    try { canShare = !!(file && navigator.share && navigator.canShare && navigator.canShare({ files: [file] })); } catch (e2) {}
+    if (canShare) {
+      navigator.share({ files: [file], title: titleText, text: titleText }).catch(function (err) {
+        if (err && err.name === 'AbortError') return;
+        downloadBlobFile(blob, filename);
+        toast(fallbackMsg);
+      });
+    } else {
+      downloadBlobFile(blob, filename);
+      toast(fallbackMsg);
+    }
+  }
+
+  function saveShareImage() {
+    if (!shareState.blob) return;
+    downloadBlobFile(shareState.blob, 'timeline-recap.png');
+    toast('공유 이미지를 저장했어요 (timeline-recap.png)');
+  }
+  function shareImageNative() {
+    if (!shareState.blob) return;
+    var m = shareState.model;
+    shareBlobFile(shareState.blob, 'timeline-recap.png', (m ? m.title + ' · ' + m.period : '나의 이동 기록'),
+      '이 브라우저에서는 공유 시트를 지원하지 않아 PNG로 저장했어요');
+  }
+
+  // ---------- 15초 요약 릴스 ----------
+  function pickReelMime() {
+    if (typeof MediaRecorder === 'undefined') return '';
+    for (var i = 0; i < REEL_MIMES.length; i++) {
+      try { if (MediaRecorder.isTypeSupported(REEL_MIMES[i])) return REEL_MIMES[i]; } catch (e) {}
+    }
+    return '';
+  }
+
+  function reelCursorAt(model, rs, targetW) {
+    var ras = model.reelActs || [], drawer = rs.drawer;
+    while (drawer.doneIdx < ras.length && ras[drawer.doneIdx].end <= targetW) {
+      var ra = ras[drawer.doneIdx], fa = ra.fa;
+      var dp = drawer.paths[fa.mode] || (drawer.paths[fa.mode] = new Path2D());
+      try { dp.addPath(fa.path); } catch (e) {}
+      drawer.km += fa.dist;
+      drawer.doneIdx++;
+    }
+    var out = { mode: 'other', x: 0, y: 0, T: model.t1, km: drawer.km, moveCount: drawer.doneIdx, frac: 1, idx: drawer.doneIdx - 1, done: true, partialPath: null, partialMode: null, place: '' };
+    if (drawer.doneIdx < ras.length) {
+      var ra2 = ras[drawer.doneIdx], fa2 = ra2.fa;
+      var frac = Math.max(0, Math.min(1, (targetW - ra2.start) / ra2.w));
+      var pts = fa2.pts, n = pts.length;
+      var T = fa2.t0 + (fa2.t1 - fa2.t0) * frac;
+      var lo = 0, hi = n - 1;
+      while (lo < hi) { var mid = (lo + hi) >> 1; if (pts[mid][2] < T) lo = mid + 1; else hi = mid; }
+      var j = lo, x, y;
+      if (j <= 0) { x = pts[0][0]; y = pts[0][1]; j = 0; }
+      else {
+        var pA = pts[j - 1], pB = pts[j];
+        var dtp = pB[2] - pA[2];
+        var f2 = dtp > 0 ? Math.max(0, Math.min(1, (T - pA[2]) / dtp)) : 1;
+        x = pA[0] + (pB[0] - pA[0]) * f2;
+        y = pA[1] + (pB[1] - pA[1]) * f2;
+      }
+      var pp = new Path2D(); pp.moveTo(pts[0][0], pts[0][1]);
+      for (var q = 1; q <= j; q++) pp.lineTo(pts[q][0], pts[q][1]);
+      if (j > 0) pp.lineTo(x, y);
+      out.mode = fa2.mode; out.x = x; out.y = y; out.T = T; out.frac = frac; out.idx = drawer.doneIdx;
+      out.km = drawer.km + fa2.dist * frac; out.moveCount = drawer.doneIdx;
+      out.partialPath = pp; out.partialMode = fa2.mode; out.done = false;
+      out.place = reelPlaceLabel(model, fa2, x, y);
+    } else if (ras.length) {
+      var last = ras[ras.length - 1].fa, lp = last.pts[last.pts.length - 1];
+      out.mode = last.mode; out.x = lp[0]; out.y = lp[1]; out.T = model.t1; out.km = drawer.km; out.moveCount = ras.length;
+      out.idx = ras.length - 1;
+      out.place = reelPlaceLabel(model, last, lp[0], lp[1]);
+    } else {
+      var rect = SHARE_MAP_RECT;
+      out.x = rect.x + rect.w / 2; out.y = rect.y + rect.h / 2; out.place = '';
+    }
+    return out;
+  }
+
+  function reelPlaceLabel(model, fa, x, y) {
+    if (fa.long) {
+      var pts = fa.a.pts, p0 = pts[0], p1 = pts[pts.length - 1];
+      var o = placeNameAt(p0[0], p0[1]), dt = placeNameAt(p1[0], p1[1]);
+      if (o && dt && o !== dt) return o + ' → ' + dt;
+      if (o) return o + ' →';
+      if (dt) return '→ ' + dt;
+    }
+    var ll = shareLatLngFromFit(model, x, y);
+    var nm = ll ? placeNameAt(ll[0], ll[1]) : null;
+    if (nm) return nm;
+    return '이동 중';
+  }
+
+  function paintReelHud(ctx, model, cur, progress, tMs, alpha) {
+    if (alpha <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    var x = 56, y = 1308, w = 968, h = 270;
+    roundRect(ctx, x, y, w, h, 34);
+    ctx.fillStyle = 'rgba(255,255,255,.045)'; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,255,255,.1)'; ctx.stroke();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    var dateStr = fmtYmdKor(cur.T);
+    var ds = fitFontSize(ctx, dateStr, 560, '800', 54);
+    ctx.font = '800 ' + ds + 'px ' + FONT; ctx.fillStyle = '#F3F7FC';
+    ctx.fillText(dateStr, x + 34, y + 82);
+    var place = cur.place || '이동 중';
+    var ps = fitFontSize(ctx, place, 570, '700', 44);
+    ctx.beginPath(); ctx.arc(x + 46, y + 146, 9, 0, TAU); ctx.fillStyle = '#FF7A59'; ctx.fill();
+    ctx.font = '700 ' + ps + 'px ' + FONT; ctx.fillStyle = '#FFD166';
+    ctx.fillText(place, x + 70, y + 161);
+    var kmTxt = fmtKm(cur.km);
+    ctx.textAlign = 'right';
+    ctx.font = '900 62px ' + FONT; ctx.fillStyle = '#F3F7FC';
+    var kw = ctx.measureText(kmTxt).width;
+    ctx.fillText(kmTxt, x + w - 108, y + 102);
+    ctx.textAlign = 'left'; ctx.font = '700 30px ' + FONT; ctx.fillStyle = '#9fb0c5';
+    ctx.fillText('km', x + w - 98, y + 102);
+    ctx.textAlign = 'right'; ctx.font = '600 30px ' + FONT; ctx.fillStyle = '#93a3b8';
+    ctx.fillText('이동 ' + cur.moveCount.toLocaleString('en-US') + ' / ' + model.moveCountText, x + w - 34, y + 161);
+    // 타임라인 진행 바
+    var bx = 56, by = 1612, bw = 968, bh = 12;
+    ctx.textAlign = 'left';
+    roundRect(ctx, bx, by, bw, bh, 6); ctx.fillStyle = 'rgba(255,255,255,.09)'; ctx.fill();
+    var fw = Math.max(bh, bw * Math.max(0, Math.min(1, progress)));
+    roundRect(ctx, bx, by, fw, bh, 6); ctx.fillStyle = '#FFD166'; ctx.fill();
+    ctx.restore();
+  }
+
+  function drawReelAt(ctx, model, assets, tMs) {
+    var rs = reel.rs;
+    var rect = SHARE_MAP_RECT;
+    var rcx = rect.x + rect.w / 2, rcy = rect.y + rect.h / 2;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, SHARE_W, SHARE_H);
+    var dense = model.fitActs.length > 260;
+    if (tMs < REEL_PLAY_MS) {
+      var p = Math.max(0, Math.min(1, tMs / REEL_PLAY_MS));
+      var targetW = p * model.reelTotalW;
+      var cur = reelCursorAt(model, rs, targetW);
+      rs.trail.push({ x: cur.x, y: cur.y, t: tMs });
+      while (rs.trail.length && tMs - rs.trail[0].t > 850) rs.trail.shift();
+      if (rs.trail.length > 48) rs.trail.splice(0, rs.trail.length - 48);
+      var FOLLOW_K = 2.15;
+      if (!rs.camInit) { rs.cam = { k: FOLLOW_K, cx: cur.x, cy: cur.y }; rs.camInit = true; }
+      var dt = rs.dt || 33;
+      var alpha = 1 - Math.exp(-dt / 360);
+      rs.cam.k = FOLLOW_K;
+      rs.cam.cx += (cur.x - rs.cam.cx) * alpha;
+      rs.cam.cy += (cur.y - rs.cam.cy) * alpha;
+      var dxs = rs.cam.k * (cur.x - rs.cam.cx), dys = rs.cam.k * (cur.y - rs.cam.cy);
+      var dd = Math.sqrt(dxs * dxs + dys * dys), maxOff = Math.min(rect.w, rect.h) * 0.20;
+      if (dd > maxOff) {
+        rs.cam.cx = cur.x - (dxs / rs.cam.k) * (maxOff / dd);
+        rs.cam.cy = cur.y - (dys / rs.cam.k) * (maxOff / dd);
+      }
+      paintShareBase(ctx);
+      paintShareHeader(ctx, model);
+      paintShareMapPanel(ctx, model, assets, {
+        camera: rs.cam, reelDrawer: rs.drawer, reelCursor: cur, dense: dense,
+        trail: rs.trail, trailNow: tMs, trailColor: (MODE_MAP[cur.mode] || MODE_MAP.other).color,
+        cursor: cur, pulse: (tMs % 1100) / 1100, cursorAlpha: 1, labelsAlpha: 0, markersAlpha: 0
+      });
+      paintReelHud(ctx, model, cur, p, tMs, 1);
+      paintShareFooter(ctx);
+      return;
+    }
+    if (!rs.endCur) {
+      rs.endCur = reelCursorAt(model, rs, model.reelTotalW);
+      rs.camAtEnd = { k: rs.cam ? rs.cam.k : 2.15, cx: rs.cam ? rs.cam.cx : rcx, cy: rs.cam ? rs.cam.cy : rcy };
+    }
+    if (tMs < REEL_ZOOM_MS) {
+      var zf = Math.max(0, Math.min(1, (tMs - REEL_PLAY_MS) / (REEL_ZOOM_MS - REEL_PLAY_MS)));
+      var ze = easeInOutCubic(zf);
+      var cam = {
+        k: rs.camAtEnd.k + (1 - rs.camAtEnd.k) * ze,
+        cx: rs.camAtEnd.cx + (rcx - rs.camAtEnd.cx) * ze,
+        cy: rs.camAtEnd.cy + (rcy - rs.camAtEnd.cy) * ze
+      };
+      paintShareBase(ctx);
+      paintShareHeader(ctx, model);
+      paintShareMapPanel(ctx, model, assets, {
+        camera: cam, reelDrawer: rs.drawer, reelCursor: rs.endCur, dense: dense,
+        cursor: rs.endCur, pulse: (tMs % 1100) / 1100, cursorAlpha: Math.max(0, 1 - zf * 1.4),
+        labelsAlpha: smooth01((zf - 0.45) / 0.55), markersAlpha: smooth01((zf - 0.2) / 0.6), trail: null
+      });
+      paintReelHud(ctx, model, rs.endCur, 1, tMs, 1 - smooth01((zf - 0.12) / 0.55));
+      paintShareFooter(ctx);
+      return;
+    }
+    var ef = Math.max(0, Math.min(1, (tMs - REEL_ZOOM_MS) / 1000));
+    var ea = ef * ef * (3 - 2 * ef);
+    paintShareBase(ctx);
+    paintShareHeader(ctx, model);
+    paintShareMapPanel(ctx, model, assets, { camera: { k: 1, cx: rcx, cy: rcy }, reelDrawer: rs.drawer, reelCursor: null, dense: dense, labelsAlpha: 1, markersAlpha: 1 });
+    paintShareFooter(ctx);
+    if (assets.cardCanvas) {
+      ctx.globalAlpha = ea;
+      ctx.drawImage(assets.cardCanvas, 0, 0);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function updateReelProgress(p) {
+    var pct = Math.round(Math.max(0, Math.min(1, p)) * 100);
+    if (reelBarFillEl) reelBarFillEl.style.width = pct + '%';
+    if (reelTextEl) reelTextEl.textContent = '릴스 생성 중... ' + pct + '%';
+  }
+
+  function updateReelUi(state) {
+    if (!btnReel) return;
+    var st = state || reel.status;
+    var supported = !!pickReelMime();
+    reelProgressEl.hidden = st !== 'recording';
+    btnReelCancel.hidden = st !== 'recording';
+    reelDoneEl.hidden = st !== 'done';
+    if (st === 'recording') {
+      btnReel.disabled = true;
+      btnReel.textContent = '🎬 릴스 생성 중…';
+      if (reelNoteEl) reelNoteEl.hidden = true;
+    } else if (st === 'done') {
+      btnReel.disabled = false;
+      btnReel.textContent = '🎬 15초 릴스 다시 만들기';
+      if (reelNoteEl) reelNoteEl.hidden = true;
+    } else {
+      btnReel.disabled = !supported || shareState.busy || !shareState.blob;
+      btnReel.textContent = '🎬 15초 릴스';
+      if (reelNoteEl) {
+        reelNoteEl.hidden = false;
+        reelNoteEl.textContent = supported ? '15초 · 1080×1920 · 30fps · 브라우저 안에서만 생성'
+          : '이 브라우저는 영상 녹화(MediaRecorder)를 지원하지 않아요';
+      }
+    }
+  }
+
+  function clearReelPreview() {
+    if (reel.url) { try { URL.revokeObjectURL(reel.url); } catch (e) {} reel.url = ''; }
+    if (shareVideoEl) {
+      try { shareVideoEl.pause(); } catch (e2) {}
+      shareVideoEl.removeAttribute('src');
+      try { shareVideoEl.load(); } catch (e3) {}
+      shareVideoEl.hidden = true;
+    }
+    shareState.reelPreview = false;
+    reel.blob = null; reel.size = 0; reel.frames = 0; reel.progress = 0;
+    if (shareImgEl && shareState.url) { shareImgEl.src = shareState.url; shareImgEl.hidden = false; }
+  }
+
+  function resetReelForOpen() {
+    if (reel.status === 'recording') cancelReel(true);
+    clearTimeout(reel.timer); reel.timer = 0;
+    clearReelPreview();
+    reel.status = 'idle'; reel.progress = 0; reel.error = '';
+    updateReelProgress(0);
+    updateReelUi('idle');
+  }
+
+  function startReel() {
+    if (reel.status === 'recording') return;
+    var model = shareState.model || collectShareModel();
+    if (!model) { toast('공유할 이동 기록이 없어요'); return; }
+    var mime = pickReelMime();
+    if (!mime) { reel.status = 'unsupported'; updateReelUi('unsupported'); toast('이 브라우저는 영상 생성을 지원하지 않아요'); return; }
+    prepareShareGeometry(model);
+    if (reel.status === 'done') clearReelPreview();
+    var waitImage = (!shareState.canvas || shareState.cardKey !== model.key)
+      ? buildShareCardImage(model).then(function (res) { applyShareImage(res); })
+      : Promise.resolve();
+    waitImage.then(function () {
+      var canvas = document.createElement('canvas'); canvas.width = SHARE_W; canvas.height = SHARE_H;
+      var ctx = canvas.getContext('2d');
+      var assets = { tileBg: (shareTileBg && shareTileBg.key === model.key) ? shareTileBg.canvas : null, cardCanvas: shareState.canvas };
+      var stream, rec;
+      try {
+        stream = canvas.captureStream(REEL_FPS);
+        rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8000000 });
+      } catch (e) {
+        reel.status = 'unsupported'; reel.error = String(e && e.message || e);
+        updateReelUi('unsupported');
+        toast('이 브라우저는 영상 생성을 지원하지 않아요');
+        return;
+      }
+      reel.status = 'recording'; reel.progress = 0; reel.cancel = false; reel.frames = 0; reel.error = '';
+      reel.mime = mime; reel.type = mime.split(';')[0] || mime; reel.ext = (reel.type.indexOf('mp4') >= 0) ? 'mp4' : 'webm';
+      reel.chunks = []; reel.rec = rec; reel.stream = stream; reel.canvas = canvas;
+      reel.rs = { drawer: { doneIdx: 0, paths: {}, km: 0 }, cam: null, camInit: false, dt: 33, trail: [] };
+      updateReelProgress(0);
+      updateReelUi('recording');
+      rec.ondataavailable = function (ev) { if (ev.data && ev.data.size) reel.chunks.push(ev.data); };
+      rec.onstop = function () { finishReel(); };
+      rec.onerror = function () { reel.error = 'MediaRecorder 오류'; };
+      try { rec.start(500); }
+      catch (e2) {
+        reel.status = 'error'; reel.error = String(e2 && e2.message || e2);
+        updateReelUi('error'); toast('릴스 생성을 시작하지 못했어요');
+        return;
+      }
+      var started = performance.now();
+      reel.startedAt = started;
+      var lastFrame = started;
+      try { drawReelAt(ctx, model, assets, 0); } catch (e3) { if (window.console) console.warn('reel frame 0', e3); }
+      function step() {
+        if (reel.cancel || reel.status !== 'recording') return;
+        var now = performance.now();
+        var tMs = Math.min(REEL_MS, now - started);
+        var dt = Math.max(8, Math.min(80, now - lastFrame)); lastFrame = now;
+        reel.rs.dt = dt;
+        try { drawReelAt(ctx, model, assets, tMs); } catch (e4) { if (window.console) console.warn('reel frame', e4); }
+        reel.frames++;
+        reel.progress = Math.min(1, tMs / REEL_MS);
+        updateReelProgress(reel.progress);
+        if (tMs >= REEL_MS) {
+          reel.timer = setTimeout(function () {
+            if (reel.rec && reel.status === 'recording') { try { reel.rec.stop(); } catch (e5) {} }
+          }, 140);
+          return;
+        }
+        reel.timer = setTimeout(step, 30);
+      }
+      reel.timer = setTimeout(step, 30);
+    }).catch(function (err) {
+      reel.status = 'error'; reel.error = String(err && err.message || err);
+      updateReelUi('error');
+      toast('릴스 준비 중 문제가 생겼어요');
+    });
+  }
+
+  function cancelReel(silent) {
+    if (reel.status !== 'recording') return;
+    reel.cancel = true;
+    clearTimeout(reel.timer); reel.timer = 0;
+    try { if (reel.rec && reel.rec.state !== 'inactive') reel.rec.stop(); } catch (e) {}
+    try { if (reel.stream) reel.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e1) {} }); } catch (e2) {}
+    reel.status = 'idle'; reel.progress = 0;
+    updateReelProgress(0);
+    updateReelUi('idle');
+    if (!silent) toast('릴스 생성을 취소했어요');
+  }
+
+  function finishReel() {
+    try { if (reel.stream) reel.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); } catch (e2) {}
+    if (reel.cancel) { reel.cancel = false; reel.status = 'idle'; updateReelUi('idle'); return; }
+    var blob = null;
+    try { blob = new Blob(reel.chunks || [], { type: reel.type || 'video/webm' }); } catch (e3) { blob = null; }
+    if (!blob || !blob.size) {
+      reel.status = 'error'; reel.error = '빈 영상이 만들어졌어요';
+      updateReelUi('error'); toast('릴스 생성에 실패했어요'); return;
+    }
+    if (reel.url) { try { URL.revokeObjectURL(reel.url); } catch (e4) {} }
+    reel.blob = blob; reel.size = blob.size; reel.url = URL.createObjectURL(blob);
+    reel.status = 'done'; reel.progress = 1;
+    shareState.reelPreview = true;
+    if (shareVideoEl) {
+      shareVideoEl.src = reel.url;
+      shareVideoEl.hidden = false;
+      try { shareVideoEl.load(); } catch (e5) {}
+    }
+    if (shareImgEl) shareImgEl.hidden = true;
+    if (reelSizeEl) reelSizeEl.textContent = '15초 · 1080×1920 · ' + (blob.size / 1048576).toFixed(1) + ' MB · ' + reel.ext.toUpperCase();
+    updateReelProgress(1);
+    updateReelUi('done');
+    if (window.console) console.log('[timeline-map] reel ready:', reel.type, blob.size, 'bytes,', reel.frames, 'frames');
+  }
+
+  function saveReel() {
+    if (!reel.blob) return;
+    var name = 'timeline-recap.' + reel.ext;
+    downloadBlobFile(reel.blob, name);
+    toast('릴스를 저장했어요 (' + name + ')');
+  }
+  function shareReelNative() {
+    if (!reel.blob) return;
+    var name = 'timeline-recap.' + reel.ext;
+    var m = shareState.model;
+    shareBlobFile(reel.blob, name, (m ? m.title + ' · 15초 릴스' : '15초 요약 릴스'),
+      '이 브라우저에서는 공유 시트를 지원하지 않아 영상으로 저장했어요');
+  }
+
+  function shareInfo() {
+    return {
+      open: shareState.open, blobBytes: shareState.blobBytes, mime: shareState.mime,
+      usedTiles: shareState.usedTiles, tileCount: shareState.tileCount, genMs: shareState.genMs,
+      tileTz: shareTileBg.tz || null, tileCols: shareTileBg.cols || null, tileRows: shareTileBg.rows || null,
+      bgScale: shareTileBg.bgScale ? Math.round(shareTileBg.bgScale) : null, originMercY: shareTileBg.originMercY != null ? +shareTileBg.originMercY.toFixed(4) : null,
+      key: shareState.cardKey, canvas: shareState.canvas ? [shareState.canvas.width, shareState.canvas.height] : null,
+      reelPreview: shareState.reelPreview
+    };
+  }
+  function reelInfo() {
+    return {
+      status: reel.status, progress: Math.round(reel.progress * 1000) / 1000, bytes: reel.size,
+      mime: reel.mime, type: reel.type, ext: reel.ext, frames: reel.frames, error: reel.error,
+      url: reel.url, supported: !!pickReelMime()
+    };
+  }
+
   // =====================================================================
   // v16: IndexedDB 로컬 캐시 — 한 번 고른 타임라인(파싱된 데이터셋)과 사진 위치 핀을
   // 내 기기 브라우저(IndexedDB)에만 저장해 다음 접속 때 다시 고르지 않아도 자동 복원한다.
@@ -3285,6 +4418,27 @@
     if (btnCacheClear) btnCacheClear.addEventListener('click', function () { clearCacheAndDemo(); });
     $('btnPng').addEventListener('click', exportPng);
 
+    // ----- v22: 엔딩 SNS 공유 이미지 카드 + 15초 릴스 -----
+    if (btnShareImg) btnShareImg.addEventListener('click', function () { openShareCard(); });
+    if (btnShareClose) btnShareClose.addEventListener('click', closeShareCard);
+    if (shareCardEl) shareCardEl.addEventListener('click', function (e) {
+      if (e.target === shareCardEl || (e.target && e.target.classList && e.target.classList.contains('share-backdrop'))) closeShareCard();
+    });
+    if (btnShareNative) btnShareNative.addEventListener('click', shareImageNative);
+    if (btnShareSave) btnShareSave.addEventListener('click', saveShareImage);
+    if (btnShareReplay) btnShareReplay.addEventListener('click', function () {
+      closeShareCard(); resetToStart(); snapCameraToCursor(); updateTimeUI(); startPlayback();
+    });
+    if (btnReel) btnReel.addEventListener('click', function () {
+      if (reel.status === 'recording') return;
+      if (!pickReelMime()) { toast('이 브라우저는 영상 생성을 지원하지 않아요'); return; }
+      startReel();
+    });
+    if (btnReelCancel) btnReelCancel.addEventListener('click', function () { cancelReel(); });
+    if (btnReelShare) btnReelShare.addEventListener('click', shareReelNative);
+    if (btnReelSave) btnReelSave.addEventListener('click', saveReel);
+    if (btnReelBackImg) btnReelBackImg.addEventListener('click', showShareImageAgain);
+
     // ----- sidebar drawer (mobile) -----
     btnSidebar.addEventListener('click', function () { openSidebar(app.getAttribute('data-sidebar') !== 'open'); });
     $('btnSidebarClose').addEventListener('click', function () { openSidebar(false); });
@@ -3405,6 +4559,7 @@
 
     // ----- keyboard -----
     document.addEventListener('keydown', function (e) {
+      if (shareState.open) { if (e.key === 'Escape') closeShareCard(); return; } // v22: 공유 카드가 열려 있으면 배경 조작을 막는다
       var tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
       if (e.code === 'Space') { e.preventDefault(); togglePlayback(); }
@@ -3488,7 +4643,8 @@
       locText: state.locText || '', locWrites: state.locWrites || 0, locSkips: state.locSkips || 0,
       hudLoc: hudLocText ? hudLocText.textContent : '', hudLocHidden: hudLoc ? hudLoc.hidden : null,
       panEase: { tauMs: TAU_PAN_MS, tauFlightMs: TAU_PAN_FLIGHT_MS, clampFrac: PAN_CLAMP_FRAC, snapFrac: PAN_SNAP_FRAC },
-      canvas: canvas ? [canvas.width, canvas.height] : null
+      canvas: canvas ? [canvas.width, canvas.height] : null,
+      shareOpen: shareState.open, share: shareInfo(), reel: reelInfo()
     };
   }
 
@@ -3529,6 +4685,46 @@
     loadDemo: loadDemo,
     focusCluster: focusCluster,
     exportPng: exportPng,
+    // v22: 공유 이미지 카드 · 15초 릴스 훅 (검사용)
+    share: {
+      open: openShareCard,
+      close: closeShareCard,
+      model: function () {
+        var m = collectShareModel();
+        if (!m) return null;
+        return { title: m.title, period: m.period, kmText: m.kmText, km: Math.round(m.km * 10) / 10, recDays: m.recDays, moveCount: m.moveCount, moveCountText: m.moveCountText,
+          top3: m.top3.map(function (t) { return { label: t.label, count: t.count }; }), homeExcluded: m.homeExcluded, actCount: m.acts.length, key: m.key };
+      },
+      buildImage: function () {
+        var m = collectShareModel();
+        if (!m) return Promise.resolve(null);
+        prepareShareGeometry(m); shareState.model = m;
+        return buildShareCardImage(m).then(function (res) {
+          applyShareImage(res);
+          return { bytes: res.blob.size, type: res.blob.type, usedTiles: !!res.usedTiles, tileCount: res.tileCount || 0, w: res.canvas.width, h: res.canvas.height, genMs: res.genMs, fallback: !!res.fallback };
+        });
+      },
+      imageInfo: shareInfo,
+      taintCheck: function () {
+        if (!shareState.canvas) return null;
+        try { shareState.canvas.getContext('2d').getImageData(0, 0, 1, 1); return { tainted: false }; }
+        catch (e) { return { tainted: true, error: String(e) }; }
+      },
+      blobUrl: function () { return shareState.url || ''; }
+    },
+    reel: {
+      start: startReel,
+      cancel: function () { cancelReel(); },
+      info: reelInfo,
+      mime: pickReelMime,
+      videoInfo: function () {
+        var v = shareVideoEl;
+        if (!v) return null;
+        return { duration: v.duration, w: v.videoWidth, h: v.videoHeight, ready: v.readyState, paused: v.paused, currentTime: v.currentTime, hidden: v.hidden };
+      },
+      blobUrl: function () { return reel.url || ''; },
+      frameData: function () { try { return reel.canvas ? reel.canvas.toDataURL('image/png') : ''; } catch (e) { return ''; } }
+    },
     // v16: IndexedDB 로컬 캐시 훅 (검사용)
     cacheInfo: function () {
       return Promise.all([
@@ -3576,6 +4772,11 @@
     photoFolderInput = $('photoFolderInput'); photoJsonInput = $('photoJsonInput');
     loadProgress = $('loadProgress'); loadBarFill = $('loadBarFill'); loadText = $('loadText'); photoInfo = $('photoInfo'); uploadNote = $('uploadNote');
     dataBadge = $('dataBadge'); statGrid = $('statGrid'); periodLabel = $('periodLabel');
+    // v22: 공유 이미지 카드 / 15초 릴스 DOM
+    shareCardEl = $('shareCard'); shareImgEl = $('shareImg'); shareVideoEl = $('shareVideo'); shareLoadingEl = $('shareLoading'); shareStatusEl = $('shareStatus');
+    btnShareImg = $('btnShareImg'); btnShareClose = $('btnShareClose'); btnShareNative = $('btnShareNative'); btnShareSave = $('btnShareSave'); btnShareReplay = $('btnShareReplay');
+    btnReel = $('btnReel'); btnReelCancel = $('btnReelCancel'); reelProgressEl = $('reelProgress'); reelBarFillEl = $('reelBarFill'); reelTextEl = $('reelText');
+    reelDoneEl = $('reelDone'); reelSizeEl = $('reelSize'); btnReelShare = $('btnReelShare'); btnReelSave = $('btnReelSave'); btnReelBackImg = $('btnReelBackImg'); reelNoteEl = $('reelNote');
     modeBars = $('modeBars'); monthBars = $('monthBars'); topPlaces = $('topPlaces'); dayList = $('dayList'); dayCount = $('dayCount');
     topPlacesMode = $('topPlacesMode'); btnHomeExclude = $('btnHomeExclude');
     legend = $('legend'); sidebar = $('sidebar');

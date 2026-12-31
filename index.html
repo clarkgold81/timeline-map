@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0a0e15">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d131d'/%3E%3Cpath d='M12 44c9-2 10-16 20-16s8 9 20-6' stroke='%23FFD166' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='51' cy='23' r='5' fill='%234FA3FF'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=13">
+<link rel="stylesheet" href="styles.css?v=14">
 </head>
 <body>
 <div id="app" class="app" data-sidebar="closed">
@@ -186,14 +186,14 @@
         <select id="monthSel" aria-label="월별 보기"><option value="">월별 보기</option></select>
         <select id="daySel" aria-label="하루 보기"><option value="">하루 보기</option></select>
       </div>
-      <div class="ctrl-group speed" role="group" aria-label="재생 속도 — 이동 1회당 초">
+      <div class="ctrl-group speed" role="group" aria-label="재생 속도 — 이동 1회당 1.0초">
         <span class="speed-label" aria-hidden="true">이동당</span>
-        <button type="button" data-sec="0.3" aria-label="이동당 0.3초" aria-pressed="false" title="이동 1회를 0.3초에 재생">0.3초</button>
-        <button type="button" data-sec="0.5" aria-label="이동당 0.5초" aria-pressed="false" title="이동 1회를 0.5초에 재생">0.5초</button>
-        <button type="button" data-sec="1" aria-label="이동당 1초" aria-pressed="true" title="이동 1회를 1초에 재생 (기본)">1초</button>
-        <button type="button" data-sec="2" aria-label="이동당 2초" aria-pressed="false" title="이동 1회를 2초에 재생">2초</button>
-        <button type="button" data-sec="3" aria-label="이동당 3초" aria-pressed="false" title="이동 1회를 3초에 재생">3초</button>
-        <span id="speedHint" class="speed-hint">이동 1회당 1초</span>
+        <span class="stepper">
+          <button id="secDown" class="step-btn" type="button" aria-label="이동 시간 0.1초 줄이기" title="이동 시간 0.1초 줄이기 (꾹 누르면 연속)">−</button>
+          <span id="secValue" class="speed-value">1.0초</span>
+          <button id="secUp" class="step-btn" type="button" aria-label="이동 시간 0.1초 늘리기" title="이동 시간 0.1초 늘리기 (꾹 누르면 연속)">+</button>
+        </span>
+        <span id="speedHint" class="speed-hint">이동 1회당 1.0초</span>
       </div>
       <div class="ctrl-group view" role="group" aria-label="카메라">
         <label class="zoom-ctl" title="카메라 줌 — 0.5× / 1×(기본) / 2× / 4×">
@@ -218,7 +218,7 @@
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="demo-data.js"></script>
-<script src="exif.js?v=13"></script>
-<script src="app.js?v=13"></script>
+<script src="exif.js?v=14"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>

@@ -112,7 +112,7 @@
     domain: { t0: 0, t1: 1 },
     t: 0,
     playing: false,
-    moveSec: 1.0,         // v13: 이동 1회 표시 시간(초) — 기본 1초
+    moveSec: 1.0,         // v14: 이동 1회 표시 시간(초) — 0.1~10.0, 기본 1.0 (state.moveSec = moveTenths / 10)
     speed: 2,             // v13: 카메라 프로파일용 파생 배율 = 2 / moveSec
     moves: [],            // v13: 현재 기간의 실제 이동(Trip) 시퀀스
     playPos: 0,           // v13: 이동 시퀀스 재생 위치(ms, 0 ~ totalPlay)
@@ -150,13 +150,24 @@
     } catch (e) {}
   }
 
-  // ---------- v13: 이동 1회당 표시 시간(초) 저장 ----------
+  // ---------- v14: 이동 1회당 표시 시간(초) — 0.1초 스테퍼 (0.1 ~ 10.0초, 기본 1.0초) ----------
+  // 부동소수점 오차 없이 정수 텐스(0.1초 = 1) 단위로 계산하고, 기존 v13 저장 키를 그대로 재사용한다.
   var MOVE_SEC_KEY = 'timeline-map.move.sec.v13';
-  var MOVE_SEC_PRESETS = [0.3, 0.5, 1, 2, 3];
+  var MOVE_SEC_MIN_TENTHS = 1;    // 0.1초
+  var MOVE_SEC_MAX_TENTHS = 100;  // 10.0초
+  var MOVE_SEC_DEFAULT_TENTHS = 10; // 1.0초
+  var moveTenths = MOVE_SEC_DEFAULT_TENTHS;
+  function clampMoveTenths(t) { return Math.max(MOVE_SEC_MIN_TENTHS, Math.min(MOVE_SEC_MAX_TENTHS, Math.round(t))); }
   (function loadMoveSecPref() {
     try {
-      var v = parseFloat(window.localStorage.getItem(MOVE_SEC_KEY));
-      if (MOVE_SEC_PRESETS.indexOf(v) >= 0) { state.moveSec = v; state.speed = 2 / v; }
+      var raw = window.localStorage.getItem(MOVE_SEC_KEY);
+      if (raw !== null && raw !== '') {
+        var v = parseFloat(raw);
+        if (isFinite(v) && v > 0) {
+          var t = clampMoveTenths(Math.round(v * 10));
+          moveTenths = t; state.moveSec = t / 10; state.speed = 2 / state.moveSec;
+        }
+      }
     } catch (e) {}
   })();
   function clusterKey(c) { return c.lat.toFixed(4) + ',' + c.lng.toFixed(4); }
@@ -183,6 +194,7 @@
   var app, dropzone, fileInput, photoInput, photoFolderInput, photoJsonInput, loadProgress, loadBarFill, loadText, photoInfo, uploadNote;
   var dataBadge, statGrid, periodLabel, modeBars, monthBars, topPlaces, topPlacesMode, btnHomeExclude, dayList, dayCount, legend, sidebar;
   var hudDate, hudTime, hudMode, hudPlace, hudKm, hudMove, timeLabel, scrubber, progLabel, speedHint;
+  var speedValue, secDown, secUp;
   var btnPlay, btnAll, monthSel, daySel, btnFollow, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos, zoomSel;
 
   // ---------- map globals ----------
@@ -1505,9 +1517,9 @@
     for (var i = 0; i < cols.length; i++) cols[i].setAttribute('aria-pressed', (p.mode === 'month' && cols[i].getAttribute('data-month') === p.month) ? 'true' : 'false');
   }
   function updateSpeedHint() {
-    // v13: 이동 1회당 표시 시간(초)을 그대로 보여 준다 — 나라 이동(비행·≥500km)은 최소 3초
-    if (!state.moves || !state.moves.length) { speedHint.textContent = state.data ? '이동 기록 없음' : '이동 1회당 ' + state.moveSec + '초'; return; }
-    speedHint.textContent = '이동 1회당 ' + state.moveSec + '초';
+    // v14: 이동 1회당 표시 시간(초)을 소수 1자리 고정으로 보여 준다 — 나라 이동(비행·≥500km)은 최소 3.0초
+    if (!state.moves || !state.moves.length) { speedHint.textContent = state.data ? '이동 기록 없음' : '이동 1회당 ' + state.moveSec.toFixed(1) + '초'; return; }
+    speedHint.textContent = '이동 1회당 ' + state.moveSec.toFixed(1) + '초';
   }
   function syncPlayButton() {
     if (!btnPlay) return;
@@ -1516,16 +1528,19 @@
     btnPlay.title = n ? '재생 / 일시정지 (Space)' : '이 기간에는 이동 기록이 없어요';
     if (!n && state.playing) stopPlayback();
   }
+  // v14: 스테퍼 표시값(항상 소수 1자리 + '초')과 한계값 버튼 비활성 상태를 반영
   function updateSpeedButtons() {
-    var speedBtns = document.querySelectorAll('.ctrl-group.speed button');
-    for (var i = 0; i < speedBtns.length; i++) {
-      var sec = parseFloat(speedBtns[i].getAttribute('data-sec'));
-      speedBtns[i].setAttribute('aria-pressed', sec === state.moveSec ? 'true' : 'false');
-    }
+    if (speedValue) speedValue.textContent = state.moveSec.toFixed(1) + '초';
+    if (secDown) secDown.disabled = moveTenths <= MOVE_SEC_MIN_TENTHS;
+    if (secUp) secUp.disabled = moveTenths >= MOVE_SEC_MAX_TENTHS;
+    var grp = document.querySelector('.ctrl-group.speed');
+    if (grp) grp.setAttribute('aria-label', '재생 속도 — 이동 1회당 ' + state.moveSec.toFixed(1) + '초');
   }
-  // v13: 이동 1회당 표시 시간 변경 — 현재 이동·진행률을 유지한 채 모든 이동의 dur를 다시 계산한다
-  function setMoveSec(sec) {
-    if (MOVE_SEC_PRESETS.indexOf(sec) < 0) sec = 1;
+  // v14: 정수 텐스(1~100)를 적용 — 현재 이동·진행률을 유지한 채 모든 이동의 dur를 다시 계산한다
+  function applyMoveTenths(t) {
+    t = clampMoveTenths(t);
+    moveTenths = t;
+    var sec = t / 10;
     var ps = playState();
     state.moveSec = sec;
     state.speed = 2 / sec; // 카메라 프로파일용 파생 배율
@@ -1540,6 +1555,71 @@
     updateSpeedButtons();
     updateSpeedHint();
     updateTimeUI();
+  }
+  // v14: 초 단위 값(예: 1, 0.7)을 0.1초 단위로 반올림해 적용 (기존 호출·테스트 훅 호환)
+  function setMoveSec(sec) {
+    var v = parseFloat(sec);
+    if (!isFinite(v)) v = MOVE_SEC_DEFAULT_TENTHS / 10;
+    applyMoveTenths(Math.round(v * 10));
+  }
+  // v14: 스테퍼 한 번에 0.1초씩 증감 (dir: -1 = 줄이기, +1 = 늘리기). 한계값이면 false
+  function stepMoveSec(dir) {
+    var d = dir > 0 ? 1 : dir < 0 ? -1 : 0;
+    var next = clampMoveTenths(moveTenths + d);
+    if (next === moveTenths) return false;
+    applyMoveTenths(next);
+    return true;
+  }
+  // v14: 스테퍼 버튼 — 탭 1회 0.1초 증감, 꾹 누르면 400ms 뒤 85ms 간격으로 연속 증감
+  var STEP_LONG_DELAY_MS = 400, STEP_REPEAT_MS = 85;
+  var stepPress = null, suppressStepClickBtn = null, suppressStepClickTimer = 0;
+  function stopStepPress() {
+    if (!stepPress) return;
+    if (stepPress.delayTimer) clearTimeout(stepPress.delayTimer);
+    if (stepPress.repeatTimer) clearInterval(stepPress.repeatTimer);
+    stepPress = null;
+  }
+  function releaseStepPress() {
+    if (!stepPress) return;
+    var wasLong = stepPress.longFired, btn = stepPress.btn;
+    stopStepPress();
+    if (wasLong) {
+      // 꾹 누르기로 이미 증감했으므로 pointerup 뒤 따라오는 click 한 번은 중복으로 보고 무시
+      suppressStepClickBtn = btn;
+      if (suppressStepClickTimer) clearTimeout(suppressStepClickTimer);
+      suppressStepClickTimer = setTimeout(function () { suppressStepClickBtn = null; suppressStepClickTimer = 0; }, 450);
+    }
+  }
+  function cancelStepPress() { stopStepPress(); }
+  function bindStepButton(btn, dir) {
+    if (!btn) return;
+    btn.addEventListener('pointerdown', function (e) {
+      if (btn.disabled || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      stopStepPress();
+      var press = { dir: dir, btn: btn, delayTimer: 0, repeatTimer: 0, longFired: false };
+      stepPress = press;
+      press.delayTimer = setTimeout(function () {
+        press.delayTimer = 0;
+        if (stepPress !== press) return;
+        press.longFired = true;
+        if (!stepMoveSec(dir)) { stopStepPress(); return; }
+        press.repeatTimer = setInterval(function () {
+          if (stepPress !== press) return;
+          if (!stepMoveSec(dir) || btn.disabled) stopStepPress(); // 한계값 도달 시 반복 정지
+        }, STEP_REPEAT_MS);
+      }, STEP_LONG_DELAY_MS);
+    });
+    btn.addEventListener('pointerleave', function () { if (stepPress && stepPress.btn === btn) stopStepPress(); });
+    btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    btn.addEventListener('click', function (e) {
+      if (suppressStepClickBtn === btn) {
+        suppressStepClickBtn = null;
+        if (suppressStepClickTimer) { clearTimeout(suppressStepClickTimer); suppressStepClickTimer = 0; }
+        e.preventDefault();
+        return;
+      }
+      stepMoveSec(dir);
+    });
   }
 
   function periodBounds() {
@@ -2489,14 +2569,13 @@
       updateTimeUI(); scheduleDraw();
     });
 
-    // ----- speed (v13: 이동당 초) -----
-    var speedBtns = document.querySelectorAll('.ctrl-group.speed button');
-    for (i = 0; i < speedBtns.length; i++) {
-      speedBtns[i].addEventListener('click', function () {
-        var sec = parseFloat(this.getAttribute('data-sec')) || 1; // 이동 1회당 초 (기본 1초)
-        setMoveSec(sec);
-      });
-    }
+    // ----- speed (v14: 0.1초 업/다운 스테퍼) -----
+    speedValue = $('secValue'); secDown = $('secDown'); secUp = $('secUp');
+    bindStepButton(secDown, -1);
+    bindStepButton(secUp, 1);
+    window.addEventListener('pointerup', releaseStepPress);
+    window.addEventListener('pointercancel', cancelStepPress);
+    window.addEventListener('blur', cancelStepPress);
     updateSpeedButtons();
     updateSpeedHint();
 
@@ -2626,6 +2705,7 @@
     play: startPlayback,
     pause: stopPlayback,
     setMoveSec: setMoveSec,
+    stepMoveSec: stepMoveSec,
     setTime: function (t) { seekToTime(t); updateTimeUI(); drawCanvas(); },
     setZoomMult: applyZoomMult,
     setHomeExcluded: setHomeExcluded,

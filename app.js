@@ -589,11 +589,11 @@
       for (k in this._tiles) { t = this._tiles[k]; if (t.current && t.coords.z === tz && !t.loaded) pending++; }
       for (k in this._tiles) this._tiles[k].retain = this._tiles[k].current;
       if (pending > 0) {
-        // 새 레벨 타일이 아직 다 안 왔을 때: 근처 레벨(±3)의 로드된 타일을 스케일만 맞춰 밑에 깔아 둔다
-        // (너무 동떨어진 옛 레벨은 글자가 거대하게 확대돼 보이므로 남기지 않는다)
+        // 새 레벨 타일이 아직 다 안 왔을 때: 근처 레벨(±6)의 로드된 타일을 스케일만 맞춰 밑에 깔아 둔다
+        // (v9: 빠른 줌아웃이 레벨을 8→3처럼 여러 단계 건너뛰어도 빈 화면이 생기지 않게 유지 범위를 ±3→±6로 넓힘)
         for (k in this._tiles) {
           t = this._tiles[k];
-          if (!t.retain && t.loaded && Math.abs(t.coords.z - tz) <= 3) t.retain = true;
+          if (!t.retain && t.loaded && Math.abs(t.coords.z - tz) <= 6) t.retain = true;
         }
       }
       for (k in this._tiles) if (!this._tiles[k].retain) this._removeTile(k);
@@ -1121,7 +1121,7 @@
     var rate = span / (baseDuration() / state.speed);
     // 시네마틱 나라 이동: 비행(FLYING)과 장거리(≥500km) 이동 구간에서는 시간을 천천히 흘려 보내
     // 출발지 줌아웃 → 대권 아크 크루즈 → 도착지 줌인을 눈으로 따라갈 수 있게 한다
-    // (v8: 기존 대비 ×4 — 기본 1초/일에서 비행 1편 약 6.2초, 2초/일 약 8.8초)
+    // (v9: 나라 이동 3초 — 기본 1초/일에서 비행 1편 정확히 3.0초, 2초/일 약 4.2초, 4초/일 6.0초)
     var fa = actAtTime(state.t);
     if (isLongMove(fa)) {
       var shotMs = flightShotMs(state.speed || 2);
@@ -1154,12 +1154,12 @@
   function isLongMove(a) {
     return !!(a && a.t1 > a.t0 && (a.mode === 'flight' || (a.dist || 0) >= LONG_MOVE_KM));
   }
-  // 비행·장거리 이동 연출 길이(ms). v7 대비 ×4: 기본 1초/일 약 6.2초, 2초/일 약 8.8초, 4초/일 약 12.4초,
-  // 0.5초/일·0.2초/일은 최소 5.6초를 보장한다(빠른 재생에서도 크루즈 줌 보간을 눈으로 따라갈 수 있게).
-  var LONG_MOVE_SCALE = 4;
+  // 비행·장거리 이동 연출 길이(ms). v9: 나라 이동 = 기본 1초/일에서 정확히 3,000 ms(3.0초).
+  // 2초/일 ≈ 4.2초, 4초/일 = 6.0초(느리게 볼수록 길게 보고), 0.5초/일·0.2초/일은 최소 2.5초를 보장한다.
+  var FLIGHT_SHOT_MS = 3000, FLIGHT_SHOT_MIN_MS = 2500;
   function flightShotMs(speed) {
     var s = speed || 2;
-    return LONG_MOVE_SCALE * Math.max(s <= 1 ? 650 : 1400, 2200 / Math.sqrt(s));
+    return Math.max(FLIGHT_SHOT_MIN_MS, FLIGHT_SHOT_MS * Math.sqrt(2 / s));
   }
   // ---- 기본 화면 2배 더 멀리 (웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위) ----
   var ZOOM_OUT = 1.0;
@@ -1173,10 +1173,10 @@
   //  · 하루 보기              : 가까이 볼 수 있게 상한 +1.5 완화(기본 기준 -1.0 반영 후 +1.5)
   // 4초/일·2초/일은 비행 줌아웃까지 기존 연출을 그대로 두기 위해 줌 변화 속도 제한을 사실상 걸지 않는다.
   var ZOOM_LIMITS = [
-    { maxSpeed: 1, cap: 14.5, zoomOutPerSec: 30, zoomInPerSec: 30, tauZoomOut: 400, tauZoomIn: 320, zoomHyst: 0.25, tauPan: 240, panPerSec: 3.0, panDead: 0.08, flightAmp: 1.0, flightEase: 0.20 },
-    { maxSpeed: 2, cap: 12.0, zoomOutPerSec: 7, zoomInPerSec: 7, tauZoomOut: 460, tauZoomIn: 360, zoomHyst: 0.5, tauPan: 300, panPerSec: 1.8, panDead: 0.24, flightAmp: 0.9, flightEase: 0.25 },
-    { maxSpeed: 4, cap: 10.7, zoomOutPerSec: 4.5, zoomInPerSec: 5.0, tauZoomOut: 540, tauZoomIn: 420, zoomHyst: 0.75, tauPan: 400, panPerSec: 1.0, panDead: 0.42, flightAmp: 0.8, flightEase: 0.30 },
-    { maxSpeed: Infinity, cap: 9.6, zoomOutPerSec: 3.5, zoomInPerSec: 4.0, tauZoomOut: 640, tauZoomIn: 480, zoomHyst: 0.9, tauPan: 560, panPerSec: 0.6, panDead: 0.55, flightAmp: 0.75, flightEase: 0.30 }
+    { maxSpeed: 1, cap: 14.5, zoomOutPerSec: 30, zoomInPerSec: 30, tauZoomOut: 160, tauZoomIn: 120, zoomHyst: 0.15, tauPan: 240, panPerSec: 3.0, panDead: 0.08, flightAmp: 1.0, flightEase: 0.20 },
+    { maxSpeed: 2, cap: 12.0, zoomOutPerSec: 14, zoomInPerSec: 14, tauZoomOut: 180, tauZoomIn: 140, zoomHyst: 0.25, tauPan: 300, panPerSec: 1.8, panDead: 0.24, flightAmp: 0.9, flightEase: 0.25 },
+    { maxSpeed: 4, cap: 10.7, zoomOutPerSec: 9, zoomInPerSec: 10, tauZoomOut: 200, tauZoomIn: 160, zoomHyst: 0.35, tauPan: 400, panPerSec: 1.0, panDead: 0.42, flightAmp: 0.8, flightEase: 0.30 },
+    { maxSpeed: Infinity, cap: 9.6, zoomOutPerSec: 7, zoomInPerSec: 8, tauZoomOut: 240, tauZoomIn: 180, zoomHyst: 0.45, tauPan: 560, panPerSec: 0.6, panDead: 0.55, flightAmp: 0.75, flightEase: 0.30 }
   ];
   function camProfile() {
     var s = state.speed || 2, i, p = ZOOM_LIMITS[ZOOM_LIMITS.length - 1];
@@ -1253,7 +1253,8 @@
     if (camTargetZ === null) camTargetZ = wantZ;
     else if (Math.abs(wantZ - camTargetZ) > hyst) camTargetZ = wantZ;
     var tz = camTargetZ;
-    var tauZ = tz < z ? (isFlight ? Math.min(prof.tauZoomOut, 360) : prof.tauZoomOut) : (isFlight ? Math.min(prof.tauZoomIn, 320) : prof.tauZoomIn);
+    // v9: 카메라 따라가기 빠릿빠릿하게 — 줌 감쇠 시상수(tauZoomOut/In)를 기존의 절반 이하로 줄여 목표 줌에 즉시 붙는다.
+    var tauZ = tz < z ? (isFlight ? Math.min(prof.tauZoomOut, 160) : prof.tauZoomOut) : (isFlight ? Math.min(prof.tauZoomIn, 120) : prof.tauZoomIn);
     var dZ = (tz - z) * (1 - Math.exp(-dt / tauZ));
     var maxUp = (isFlight ? 30 : prof.zoomInPerSec) * dt / 1000, maxDown = (isFlight ? 30 : prof.zoomOutPerSec) * dt / 1000;
     if (dZ > maxUp) dZ = maxUp; else if (dZ < -maxDown) dZ = -maxDown;

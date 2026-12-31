@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0a0e15">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d131d'/%3E%3Cpath d='M12 44c9-2 10-16 20-16s8 9 20-6' stroke='%23FFD166' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='51' cy='23' r='5' fill='%234FA3FF'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=12">
+<link rel="stylesheet" href="styles.css?v=13">
 </head>
 <body>
 <div id="app" class="app" data-sidebar="closed">
@@ -141,7 +141,7 @@
           <span id="hudMode" class="mode-chip" hidden><i></i><b>—</b></span>
           <span id="hudPlace" class="place-chip" hidden>—</span>
         </div>
-        <div class="hud-km"><b id="hudKm">0</b><span>km 누적</span></div>
+        <div class="hud-km"><b id="hudKm">0</b><span>km 누적</span><span id="hudMove" class="hud-move">이동 0 / 0</span></div>
       </div>
       <div class="legend" id="legend" aria-label="이동수단 색상 범례"></div>
       <div class="map-style" role="group" aria-label="배경 지도 스타일">
@@ -186,14 +186,14 @@
         <select id="monthSel" aria-label="월별 보기"><option value="">월별 보기</option></select>
         <select id="daySel" aria-label="하루 보기"><option value="">하루 보기</option></select>
       </div>
-      <div class="ctrl-group speed" role="group" aria-label="재생 속도 — 하루당 초">
-        <span class="speed-label" aria-hidden="true">하루당</span>
-        <button type="button" data-sec="0.2" data-speed="10" aria-label="하루당 0.2초" aria-pressed="false" title="하루를 0.2초에 재생">0.2초</button>
-        <button type="button" data-sec="0.5" data-speed="4" aria-label="하루당 0.5초" aria-pressed="false" title="하루를 0.5초에 재생">0.5초</button>
-        <button type="button" data-sec="1" data-speed="2" aria-label="하루당 1초" aria-pressed="true" title="하루를 1초에 재생">1초</button>
-        <button type="button" data-sec="2" data-speed="1" aria-label="하루당 2초" aria-pressed="false" title="하루를 2초에 재생">2초</button>
-        <button type="button" data-sec="4" data-speed="0.5" aria-label="하루당 4초" aria-pressed="false" title="하루를 4초에 재생">4초</button>
-        <span id="speedHint" class="speed-hint">하루 1초</span>
+      <div class="ctrl-group speed" role="group" aria-label="재생 속도 — 이동 1회당 초">
+        <span class="speed-label" aria-hidden="true">이동당</span>
+        <button type="button" data-sec="0.3" aria-label="이동당 0.3초" aria-pressed="false" title="이동 1회를 0.3초에 재생">0.3초</button>
+        <button type="button" data-sec="0.5" aria-label="이동당 0.5초" aria-pressed="false" title="이동 1회를 0.5초에 재생">0.5초</button>
+        <button type="button" data-sec="1" aria-label="이동당 1초" aria-pressed="true" title="이동 1회를 1초에 재생 (기본)">1초</button>
+        <button type="button" data-sec="2" aria-label="이동당 2초" aria-pressed="false" title="이동 1회를 2초에 재생">2초</button>
+        <button type="button" data-sec="3" aria-label="이동당 3초" aria-pressed="false" title="이동 1회를 3초에 재생">3초</button>
+        <span id="speedHint" class="speed-hint">이동 1회당 1초</span>
       </div>
       <div class="ctrl-group view" role="group" aria-label="카메라">
         <label class="zoom-ctl" title="카메라 줌 — 0.5× / 1×(기본) / 2× / 4×">
@@ -218,7 +218,7 @@
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="demo-data.js"></script>
-<script src="exif.js?v=12"></script>
-<script src="app.js?v=12"></script>
+<script src="exif.js?v=13"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>

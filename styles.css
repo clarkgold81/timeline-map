@@ -288,6 +288,7 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
 }
 .hud-km{margin-top:2px;font-size:11.5px;color:var(--dim);white-space:nowrap}
 .hud-km b{font-size:15px;color:var(--accent);font-weight:800;margin-right:3px}
+.hud-move{margin-left:7px;color:#9fb0c5;font-variant-numeric:tabular-nums}
 
 .legend{
   position:absolute;left:12px;bottom:40px;z-index:900;pointer-events:none;
@@ -352,7 +353,7 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
 #scrubber::-moz-range-track{height:6px;border-radius:6px;background:rgba(255,255,255,.13)}
 #scrubber::-moz-range-progress{height:6px;border-radius:6px;background:var(--accent)}
 #scrubber::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid var(--accent)}
-.prog-label{font-family:var(--f-mono);font-size:11px;color:var(--muted);width:38px;text-align:right;flex:0 0 auto}
+.prog-label{font-family:var(--f-mono);font-size:11px;color:var(--muted);width:66px;text-align:right;flex:0 0 auto;white-space:nowrap}
 
 .ctrl-row{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;min-width:0}
 .ctrl-group{display:flex;align-items:center;gap:6px;min-width:0}
@@ -362,6 +363,7 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;box-shadow:0 4px 14px rgba(255,209,102,.25);
 }
 .btn-play:hover{background:#ffdb85}
+.btn-play:disabled{opacity:.38;cursor:not-allowed;box-shadow:none}
 .btn-play .ico-pause{display:none}
 .btn-play.playing .ico-play{display:none}
 .btn-play.playing .ico-pause{display:block}
@@ -472,7 +474,7 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   .speed button{min-width:38px;padding:0 7px}
   .btn-toggle{padding:0 9px;font-size:12px}
   .time-label{font-size:11.5px;max-width:46%;overflow:hidden;text-overflow:ellipsis}
-  .prog-label{width:32px}
+  .prog-label{width:60px;font-size:10.5px}
   .stat b{font-size:15.5px}
   .stat-grid{gap:6px}
   .sidebar-scroll{padding:8px 8px 16px}

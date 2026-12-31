@@ -112,7 +112,11 @@
     domain: { t0: 0, t1: 1 },
     t: 0,
     playing: false,
-    speed: 2,
+    moveSec: 1.0,         // v13: 이동 1회 표시 시간(초) — 기본 1초
+    speed: 2,             // v13: 카메라 프로파일용 파생 배율 = 2 / moveSec
+    moves: [],            // v13: 현재 기간의 실제 이동(Trip) 시퀀스
+    playPos: 0,           // v13: 이동 시퀀스 재생 위치(ms, 0 ~ totalPlay)
+    totalPlay: 0,         // v13: 이동 시퀀스 전체 재생 길이(ms)
     follow: true,
     hidden: {},
     homeExcluded: true,   // v12: 집(Home) 방문지를 목록·지도에서 기본 제외
@@ -145,6 +149,16 @@
       window.localStorage.setItem(HOME_MANUAL_KEY, JSON.stringify(Object.keys(state.manualHomes)));
     } catch (e) {}
   }
+
+  // ---------- v13: 이동 1회당 표시 시간(초) 저장 ----------
+  var MOVE_SEC_KEY = 'timeline-map.move.sec.v13';
+  var MOVE_SEC_PRESETS = [0.3, 0.5, 1, 2, 3];
+  (function loadMoveSecPref() {
+    try {
+      var v = parseFloat(window.localStorage.getItem(MOVE_SEC_KEY));
+      if (MOVE_SEC_PRESETS.indexOf(v) >= 0) { state.moveSec = v; state.speed = 2 / v; }
+    } catch (e) {}
+  })();
   function clusterKey(c) { return c.lat.toFixed(4) + ',' + c.lng.toFixed(4); }
   function isHomeCluster(c) { return !!(c && (c.isHome || state.manualHomes[clusterKey(c)])); }
   function isClusterHidden(c) { return !!(state.homeExcluded && isHomeCluster(c)); }
@@ -168,7 +182,7 @@
   // ---------- DOM refs ----------
   var app, dropzone, fileInput, photoInput, photoFolderInput, photoJsonInput, loadProgress, loadBarFill, loadText, photoInfo, uploadNote;
   var dataBadge, statGrid, periodLabel, modeBars, monthBars, topPlaces, topPlacesMode, btnHomeExclude, dayList, dayCount, legend, sidebar;
-  var hudDate, hudTime, hudMode, hudPlace, hudKm, timeLabel, scrubber, progLabel, speedHint;
+  var hudDate, hudTime, hudMode, hudPlace, hudKm, hudMove, timeLabel, scrubber, progLabel, speedHint;
   var btnPlay, btnAll, monthSel, daySel, btnFollow, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos, zoomSel;
 
   // ---------- map globals ----------
@@ -1132,9 +1146,75 @@
   // =====================================================================
   // Time / playback
   // =====================================================================
-  function baseDuration() {
-    if (state.period.mode === 'day') return 16000; // 하루 보기: 내부 배율 1× = 16초
-    return Math.max(2000, 2000 * (state.domain.t1 - state.domain.t0) / DAY); // 내부 배율 1× = 2초/일
+  // ---- v13: 이동(Trip) 시퀀스 기반 재생 ----
+  // 달력 시간 비율 대신, 선택 기간의 실제 activity 세그먼트를 시간순으로 나열한 이동 목록(moves)을 만든다.
+  // 각 이동은 일정한 표시 시간을 갖는다 — 일반 이동 moveSec(기본 1.0초), 나라 이동(비행·≥500km)은 max(moveSec, 3.0)초.
+  // 이동 사이의 빈 체류 시간(집에 가만히 있던 밤·빈 날짜)은 재생 목록에 없으므로 자연스럽게 건너뛴다.
+  var LONG_MOVE_MIN_SEC = 3.0;
+  function moveDurationMs(a) {
+    return (isLongMove(a) ? Math.max(state.moveSec, LONG_MOVE_MIN_SEC) : state.moveSec) * 1000;
+  }
+  function buildMoves() {
+    var d = state.data, dom = state.domain, list = [], i;
+    state.moves = list; state.totalPlay = 0;
+    if (!d || !d.activities) { syncPlayButton(); return; }
+    for (i = 0; i < d.activities.length; i++) {
+      var a = d.activities[i];
+      if (!a || a.t1 <= a.t0) continue;
+      if (a.t1 <= dom.t0 || a.t0 >= dom.t1) continue;
+      var T0 = Math.max(a.t0, dom.t0), T1 = Math.min(a.t1, dom.t1);
+      if (T1 <= T0) continue;
+      list.push({ a: a, T0: T0, T1: T1, dur: moveDurationMs(a), long: isLongMove(a), start: 0 });
+    }
+    var c = 0;
+    for (i = 0; i < list.length; i++) { list[i].start = c; c += list[i].dur; }
+    state.totalPlay = c;
+    syncPlayButton();
+  }
+  // 현재 재생 위치(playPos)에서 이동 인덱스·이동 내 진행률(0~1)을 꺼낸다
+  function playState() {
+    var list = state.moves, n = list ? list.length : 0;
+    if (!n) return { i: -1, frac: 0, n: 0, move: null };
+    var p = Math.max(0, Math.min(state.totalPlay, state.playPos));
+    var lo = 0, hi = n - 1, idx = 0;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (list[mid].start <= p) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    var m = list[idx];
+    var frac = m.dur > 0 ? (p - m.start) / m.dur : 0;
+    frac = Math.max(0, Math.min(1, frac));
+    return { i: idx, frac: frac, n: n, move: m };
+  }
+  // playPos → 실제 타임라인 시각(state.t)으로 변환 (그리기·커서·HUD가 그대로 이 시각을 쓴다)
+  function applyPlayPos() {
+    var ps = playState();
+    if (ps.move) state.t = ps.move.T0 + (ps.move.T1 - ps.move.T0) * ps.frac;
+    return ps;
+  }
+  // 실제 시각 T를 이동 시퀀스 위치로 맞춘다 (해당 이동 안이면 그 위치, 빈 시간이면 다음 이동 시작)
+  function seekToTime(T) {
+    var list = state.moves, n = list ? list.length : 0, i = -1, lo = 0, hi = n - 1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (list[mid].T0 <= T) { i = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    if (i >= 0 && T <= list[i].T1) {
+      var m = list[i], frac = (m.T1 > m.T0) ? (T - m.T0) / (m.T1 - m.T0) : 0;
+      state.playPos = m.start + m.dur * Math.max(0, Math.min(1, frac));
+      state.t = T;
+      return;
+    }
+    var nxt = i + 1;
+    if (nxt >= 0 && nxt < n) { state.playPos = list[nxt].start; state.t = list[nxt].T0; return; }
+    if (n > 0) { state.playPos = list[n - 1].start + list[n - 1].dur; state.t = list[n - 1].T1; return; }
+    state.playPos = 0; state.t = T;
+  }
+  function resetToStart() {
+    state.playPos = 0;
+    if (state.moves && state.moves.length) state.t = state.moves[0].T0;
+    else state.t = periodStartT();
+    trailPts.length = 0;
   }
 
   function periodStartT() {
@@ -1148,7 +1228,8 @@
 
   function startPlayback() {
     if (!state.data) return;
-    if (state.t >= state.domain.t1 - 1) state.t = periodStartT();
+    if (!state.moves || !state.moves.length) { toast('이 기간에는 이동 기록이 없어요'); return; }
+    if (state.playPos >= state.totalPlay - 0.5) { state.playPos = 0; applyPlayPos(); } // 끝에서 다시 누르면 처음부터
     state.playing = true;
     camTargetZ = null;
     lastNow = 0;
@@ -1162,38 +1243,20 @@
     btnPlay.setAttribute('aria-label', '재생');
     if (trailPts.length) { trailPts.length = 0; scheduleDraw(); }
   }
-  function actAtTime(T) {
-    var d = state.data;
-    if (!d || !d.activities.length) return null;
-    var acts = d.activities;
-    var idx = lastWithT0LE(acts, T);
-    for (var k = idx; k >= Math.max(0, idx - 2); k--) {
-      var a = acts[k];
-      if (a && T >= a.t0 && T <= a.t1) return a;
-    }
-    return null;
-  }
   function tick(now) {
     rafId = 0;
     if (!state.playing) return;
     if (!lastNow) lastNow = now;
     var dt = Math.min(120, now - lastNow); lastNow = now;
-    var span = state.domain.t1 - state.domain.t0;
-    var rate = span / (baseDuration() / state.speed);
-    // 시네마틱 나라 이동: 비행(FLYING)과 장거리(≥500km) 이동 구간에서는 시간을 천천히 흘려 보내
-    // 출발지 줌아웃 → 대권 아크 크루즈 → 도착지 줌인을 눈으로 따라갈 수 있게 한다
-    // (v9: 나라 이동 3초 — 기본 1초/일에서 비행 1편 정확히 3.0초, 2초/일 약 4.2초, 4초/일 6.0초)
-    var fa = actAtTime(state.t);
-    if (isLongMove(fa)) {
-      var shotMs = flightShotMs(state.speed || 2);
-      var wantRate = (fa.t1 - fa.t0) / shotMs;
-      if (wantRate < rate) rate = wantRate;
-    }
-    state.t += dt * rate;
+    var prev = playState();
+    state.playPos += dt; // 벽시계 시간만큼 이동 시퀀스를 진행 — 각 이동은 dur(기본 1초, 나라 이동 3초)만큼 머문다
     var ended = false;
-    if (state.t >= state.domain.t1) { state.t = state.domain.t1; stopPlayback(); ended = true; }
+    if (state.playPos >= state.totalPlay) { state.playPos = state.totalPlay; ended = true; }
+    var ps = applyPlayPos();
+    if (prev.i !== ps.i) trailPts.length = 0; // 다음 이동으로 건너뛸 때 빈 시간을 가로지르는 꼬리선을 지운다
     updateTimeUI();
     if (ended) {
+      stopPlayback();
       drawCanvas();
       if (state.follow) fitPeriod(); // 재생이 끝나면 전체 기간 뷰로 복귀
     } else {
@@ -1216,7 +1279,7 @@
     var prevOff = zoomOff;
     zoomMult = next;
     zoomOff = Math.round(Math.log(zoomMult) / Math.LN2);
-    ZOOM_OUT = V9_ZOOM_OUT - 1.0 - zoomOff;
+    ZOOM_OUT = V9_ZOOM_OUT - zoomOff;
     if (zoomSel && parseFloat(zoomSel.value) !== zoomMult) zoomSel.value = String(zoomMult);
     try { window.localStorage.setItem(ZOOM_KEY, String(zoomMult)); } catch (e) {}
     camTargetZ = null;
@@ -1236,21 +1299,15 @@
     if (!opts.silent) scheduleDraw();
   }
   // 나라 간 이동 = 비행(FLYING/IN_FLIGHT) 또는 500km 이상 장거리 세그먼트.
-  // 이 구간은 재생 시간을 늘려 천천히 보여 준다(도보·지하철·국내 이동은 그대로).
+  // v13: 이동 시퀀스 재생에서 나라 이동은 최소 3.0초(max(moveSec, 3.0)) 동안 천천히 보여 준다.
   var LONG_MOVE_KM = 500;
   function isLongMove(a) {
     return !!(a && a.t1 > a.t0 && (a.mode === 'flight' || (a.dist || 0) >= LONG_MOVE_KM));
   }
-  // 비행·장거리 이동 연출 길이(ms). v9: 나라 이동 = 기본 1초/일에서 정확히 3,000 ms(3.0초).
-  // 2초/일 ≈ 4.2초, 4초/일 = 6.0초(느리게 볼수록 길게 보고), 0.5초/일·0.2초/일은 최소 2.5초를 보장한다.
-  var FLIGHT_SHOT_MS = 3000, FLIGHT_SHOT_MIN_MS = 2500;
-  function flightShotMs(speed) {
-    var s = speed || 2;
-    return Math.max(FLIGHT_SHOT_MIN_MS, FLIGHT_SHOT_MS * Math.sqrt(2 / s));
-  }
   // ---- v10: 사용자 카메라 줌 배수 (자동 추적 바로 왼쪽 컨트롤) ----
-  // 단계: 0.5× = v9 화면 그대로(-1.0), 1× = 기본(0.0, v9보다 정확히 +1.0 줌 레벨 = 가로·세로 2배 줌인),
-  //       2× = +1.0, 4× = +2.0. 배수 = 2^(줌 레벨 오프셋), localStorage에 저장해 새로고침 후에도 유지한다.
+  // v13: 1× 기본을 v9 기준(ZOOM_OUT = 1.0, 2배 넓게)으로 원복 — 1×가 v12보다 2배(zoom -1.0) 넓다.
+  // 단계: 0.5× = ZOOM_OUT 2.0 (v9보다 2배 넓음), 1× = 기본 1.0 (v9 기준), 2× = 0.0 (v12의 1×),
+  //       4× = -1.0 (v12의 2×). 배수 = 2^(줌 레벨 오프셋), localStorage에 저장해 새로고침 후에도 유지한다.
   var ZOOM_KEY = 'timeline-map.zoom.mult.v10';
   var ZOOM_PRESETS = [0.5, 1, 2, 4];
   var V9_ZOOM_OUT = 1.0;
@@ -1261,21 +1318,23 @@
       if (ZOOM_PRESETS.indexOf(saved) >= 0) { zoomMult = saved; zoomOff = Math.round(Math.log(saved) / Math.LN2); }
     } catch (e) {}
   })();
-  // 유효 줌아웃: 1×에서 0.0(=v9의 1.0보다 1.0 확대), 0.5×에서 1.0(=v9), 2×에서 -1.0, 4×에서 -2.0
-  var ZOOM_OUT = V9_ZOOM_OUT - 1.0 - zoomOff; // 웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위
+  // 유효 줌아웃(v13): 0.5× = 2.0, 1× = 1.0(v9 기준), 2× = 0.0, 4× = -1.0
+  var ZOOM_OUT = V9_ZOOM_OUT - zoomOff; // 웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위
   // ---- 재생 속도에 맞춘 카메라 프로파일 ----
   // 속도가 빠를수록 줌을 넓게 잡아 짧은 도보·지하철이 지나갈 때마다 화면이 출렁이지 않게 한다.
-  // p.cap은 v9(ZOOM_OUT = 1, 2배 더 멀리) 기준 값. v10은 camProfile에서 +1.0(기본 1×) + zoomOff를 더해 쓴다.
-  //  · 4초/일·2초/일(v9 값) : 도시 줌 상한 14.5 (v10 1× = 15.5)
-  //  · 1초/일(2×)            : 도시 줌 상한 13.0 → 12.0
-  //  · 0.5초/일(4×)          : 도시 줌 상한 11.7 → 10.7
-  //  · 0.2초/일(10×)         : 도시 줌 상한 10.6 → 9.6
-  //  · 하루 보기              : 가까이 볼 수 있게 상한 +1.5 완화(기본 기준 -1.0 반영 후 +1.5)
-  // 4초/일·2초/일은 비행 줌아웃까지 기존 연출을 그대로 두기 위해 줌 변화 속도 제한을 사실상 걸지 않는다.
+  // v13: 카메라 배율은 이동 1회당 초(moveSec)에서 파생한다 — speed = 2 / moveSec
+  //  (0.3초 → 6.67×, 0.5초 → 4×, 1초(기본) → 2×, 2초 → 1×, 3초 → 0.67×).
+  // p.cap은 v9(ZOOM_OUT = 1.0) 기준 값에 사용자 배수만큼 zoomOff를 더해 쓴다.
+  //  · 2초·3초/이동(1×·0.67×) : 도시 줌 상한 14.5
+  //  · 1초/이동(2×)            : 도시 줌 상한 12.0
+  //  · 0.5초/이동(4×)          : 도시 줌 상한 10.7
+  //  · 0.3초/이동(6.67×)       : 도시 줌 상한 9.6
+  //  · 하루 보기              : 가까이 볼 수 있게 상한 +1.5 완화
+  // 2초·3초/이동은 비행 줌아웃까지 기존 연출을 그대로 두기 위해 줌 변화 속도 제한을 사실상 걸지 않는다.
   // v11: v8(느긋)과 v9(빠릿)의 정확히 중간 — 이동하는 느낌이 살아 있도록 줌 전환 시상수·속도를 완만하게.
   //   tauZoomOut 400/460/540/640(v8) ↔ 160/180/200/240(v9) → 280/320/370/430
   //   tauZoomIn  320/360/420/480(v8) ↔ 120/140/160/180(v9) → 220/250/290/330
-  //   zoomOutPerSec/zoomInPerSec: 2·4초/일 18/18 · 1초/일 10/10 · 0.5초/일 6.5/7 · 0.2초/일 5/5.5
+  //   zoomOutPerSec/zoomInPerSec: 2·3초/이동 18/18 · 1초/이동 10/10 · 0.5초/이동 6.5/7 · 0.3초/이동 5/5.5
   var ZOOM_LIMITS = [
     { maxSpeed: 1, cap: 14.5, zoomOutPerSec: 18, zoomInPerSec: 18, tauZoomOut: 280, tauZoomIn: 220, zoomHyst: 0.15, tauPan: 240, panPerSec: 3.0, panDead: 0.08, flightAmp: 1.0, flightEase: 0.20 },
     { maxSpeed: 2, cap: 12.0, zoomOutPerSec: 10, zoomInPerSec: 10, tauZoomOut: 320, tauZoomIn: 250, zoomHyst: 0.25, tauPan: 300, panPerSec: 1.8, panDead: 0.24, flightAmp: 0.9, flightEase: 0.25 },
@@ -1287,21 +1346,21 @@
     for (i = 0; i < ZOOM_LIMITS.length; i++) { if (s <= ZOOM_LIMITS[i].maxSpeed) { p = ZOOM_LIMITS[i]; break; } }
     var day = state.period.mode === 'day';
     return {
-      // p.cap은 v9(줌아웃 1.0) 기준 값 → v10 기본(1×)은 +1.0, 사용자 배수만큼 zoomOff를 더한다
-      cap: Math.min(19, Math.max(1, (day ? p.cap + 1.5 : p.cap) + 1.0 + zoomOff)),
+      // v13: p.cap은 v9(ZOOM_OUT = 1.0) 기준 값 → 1× 기본은 그대로, 사용자 배수만큼 zoomOff를 더한다
+      cap: Math.min(19, Math.max(1, (day ? p.cap + 1.5 : p.cap) + zoomOff)),
       zoomOutPerSec: p.zoomOutPerSec, zoomInPerSec: p.zoomInPerSec,
       tauZoomOut: p.tauZoomOut, tauZoomIn: p.tauZoomIn, zoomHyst: p.zoomHyst,
       tauPan: p.tauPan, panPerSec: p.panPerSec, panDead: p.panDead,
       flightAmp: p.flightAmp, flightEase: p.flightEase
     };
   }
-  // 비행 3단계 줌: 출발 도시(1×: 11.5, 0.5×: 10.5) → 크루즈(1×: 2.5~5.0, 0.5×는 v9처럼 한 단계 더 멀리, 2×·4×는 1× 크루즈로 클램프) → 도착 도시
+  // 비행 3단계 줌(v13): 출발 도시(1×: 10.5) → 크루즈(1×: 1.5~4.0, 0.5×는 한 단계 더 멀리, 2×·4×는 1× 크루즈로 클램프) → 도착 도시
   // 고속 재생에서는 크루즈 줌아웃 폭(flightAmp)을 줄이고 전환 구간을 넓혀 급격히 튕기지 않게 한다.
   function flightZoom(a, T, prof) {
     var p = (a.t1 > a.t0) ? (T - a.t0) / (a.t1 - a.t0) : 0.5;
     p = Math.max(0, Math.min(1, p));
     var km = a.dist || 0;
-    // v10: 1× 크루즈 기준. 0.5×는 v9처럼 +1 더 멀리, 2×·4×는 사용자 확대로 대권 아크가 잘리지 않게 1× 크루즈보다 더 확대하지 않는다
+    // v13: 1× 기준(v9와 동일). 0.5×는 한 단계 더 멀리, 2×·4×는 사용자 확대로 대권 아크가 잘리지 않게 1× 크루즈보다 더 확대하지 않는다
     var zcBase = Math.max(2.5, Math.min(5.0, 5.25 - km * 0.0003));
     var zc = zoomOff > 0 ? zcBase : Math.max(1, zcBase - ZOOM_OUT);
     var zCity = Math.min(11.5 - ZOOM_OUT, prof.cap);
@@ -1386,12 +1445,14 @@
     hudDate.textContent = d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + WD[d.getDay()] + '요일';
     hudTime.textContent = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + (dayMode ? ':' + pad2(d.getSeconds()) : '');
     timeLabel.textContent = d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
-    var span = state.domain.t1 - state.domain.t0;
-    var pct = span > 0 ? (state.t - state.domain.t0) / span : 0;
+    // v13: 진행 상태는 이동 인덱스 기준 — 스크러버도 이동 i / moves.length 균등 분할에 맞춘다
+    var ps = playState();
+    var pct = ps.n ? (ps.i + ps.frac) / ps.n : 0;
     pct = Math.max(0, Math.min(1, pct));
     if (!scrubActive) scrubber.value = Math.round(pct * 1000);
     scrubber.style.setProperty('--p', (pct * 100).toFixed(1) + '%');
-    progLabel.textContent = Math.round(pct * 100) + '%';
+    progLabel.textContent = ps.n ? (ps.i + 1) + ' / ' + ps.n : '0 / 0';
+    if (hudMove) hudMove.textContent = ps.n ? '이동 ' + (ps.i + 1) + ' / ' + ps.n : '이동 0 / 0';
   }
 
   var scrubActive = false;
@@ -1421,7 +1482,8 @@
     camTargetZ = null;
     state.period = { mode: period.mode, month: period.month || '', day: period.day || '' };
     state.domain = domainFor(state.period);
-    state.t = periodStartT();
+    buildMoves();
+    resetToStart();
     state.highlight = null;
     if (map && map.closePopup) map.closePopup();
     syncPeriodUI();
@@ -1443,11 +1505,41 @@
     for (var i = 0; i < cols.length; i++) cols[i].setAttribute('aria-pressed', (p.mode === 'month' && cols[i].getAttribute('data-month') === p.month) ? 'true' : 'false');
   }
   function updateSpeedHint() {
-    // 선택한 '하루당 초'를 그대로 보여 준다. 하루 보기는 그날 전체 재생 시간(하루당 초 × 8)을 보여 준다.
-    // (내부 배율은 1× = 2초/일 기준 그대로 유지: state.speed = 2 / 하루당 초)
-    var sec = 2 / (state.speed || 2);
-    var shown = state.period.mode === 'day' ? sec * 8 : sec;
-    speedHint.textContent = '하루 ' + (Math.round(shown * 100) / 100) + '초';
+    // v13: 이동 1회당 표시 시간(초)을 그대로 보여 준다 — 나라 이동(비행·≥500km)은 최소 3초
+    if (!state.moves || !state.moves.length) { speedHint.textContent = state.data ? '이동 기록 없음' : '이동 1회당 ' + state.moveSec + '초'; return; }
+    speedHint.textContent = '이동 1회당 ' + state.moveSec + '초';
+  }
+  function syncPlayButton() {
+    if (!btnPlay) return;
+    var n = state.moves ? state.moves.length : 0;
+    btnPlay.disabled = !n;
+    btnPlay.title = n ? '재생 / 일시정지 (Space)' : '이 기간에는 이동 기록이 없어요';
+    if (!n && state.playing) stopPlayback();
+  }
+  function updateSpeedButtons() {
+    var speedBtns = document.querySelectorAll('.ctrl-group.speed button');
+    for (var i = 0; i < speedBtns.length; i++) {
+      var sec = parseFloat(speedBtns[i].getAttribute('data-sec'));
+      speedBtns[i].setAttribute('aria-pressed', sec === state.moveSec ? 'true' : 'false');
+    }
+  }
+  // v13: 이동 1회당 표시 시간 변경 — 현재 이동·진행률을 유지한 채 모든 이동의 dur를 다시 계산한다
+  function setMoveSec(sec) {
+    if (MOVE_SEC_PRESETS.indexOf(sec) < 0) sec = 1;
+    var ps = playState();
+    state.moveSec = sec;
+    state.speed = 2 / sec; // 카메라 프로파일용 파생 배율
+    buildMoves();
+    if (state.moves.length && ps.i >= 0) {
+      var m = state.moves[Math.min(ps.i, state.moves.length - 1)];
+      state.playPos = m.start + m.dur * ps.frac;
+      state.t = m.T0 + (m.T1 - m.T0) * ps.frac;
+    } else { state.playPos = 0; }
+    camTargetZ = null;
+    try { window.localStorage.setItem(MOVE_SEC_KEY, String(sec)); } catch (e) {}
+    updateSpeedButtons();
+    updateSpeedHint();
+    updateTimeUI();
   }
 
   function periodBounds() {
@@ -1491,7 +1583,7 @@
       map.setView([b.minLat, b.minLng], 15 - ZOOM_OUT, { animate: false });
     } else {
       map.fitBounds([[b.minLat, b.minLng], [b.maxLat, b.maxLng]], { padding: [46, 46], maxZoom: 15, animate: false });
-      // ZOOM_OUT(0.5× 1.0 · 1× 기본 0.0 · 2× -1.0 · 4× -2.0)만큼 맞춤 줌을 이동
+      // ZOOM_OUT(v13: 0.5× 2.0 · 1× 기본 1.0 · 2× 0.0 · 4× -1.0)만큼 맞춤 줌을 이동
       map.setView(map.getCenter(), Math.max(map.getMinZoom(), map.getZoom() - ZOOM_OUT), { animate: false });
     }
     camDriving = false;
@@ -1529,7 +1621,8 @@
       if (target === null && state.t > dom.t0) target = dom.t0;
       if (target === null) { toast('처음 기록이에요'); return; }
     }
-    state.t = Math.max(dom.t0, Math.min(dom.t1, target));
+    seekToTime(Math.max(dom.t0, Math.min(dom.t1, target)));
+    trailPts.length = 0;
     updateTimeUI();
     scheduleDraw();
   }
@@ -2392,21 +2485,20 @@
     $('btnNext').addEventListener('click', function () { stepDay(1); });
     $('btnReset').addEventListener('click', function () {
       stopPlayback();
-      state.t = periodStartT();
+      resetToStart();
       updateTimeUI(); scheduleDraw();
     });
 
-    // ----- speed -----
+    // ----- speed (v13: 이동당 초) -----
     var speedBtns = document.querySelectorAll('.ctrl-group.speed button');
     for (i = 0; i < speedBtns.length; i++) {
       speedBtns[i].addEventListener('click', function () {
-        var sec = parseFloat(this.getAttribute('data-sec')) || 1; // 하루당 초 (기본 1초/일)
-        state.speed = 2 / sec; // 내부 배율 유지: 1× = 2초/일 → 1초/일 = 2×, 0.2초/일 = 10×
-        camTargetZ = null;
-        for (var k = 0; k < speedBtns.length; k++) speedBtns[k].setAttribute('aria-pressed', speedBtns[k] === this ? 'true' : 'false');
-        updateSpeedHint();
+        var sec = parseFloat(this.getAttribute('data-sec')) || 1; // 이동 1회당 초 (기본 1초)
+        setMoveSec(sec);
       });
     }
+    updateSpeedButtons();
+    updateSpeedHint();
 
     // ----- camera -----
     zoomSel = $('zoomSel');
@@ -2424,13 +2516,21 @@
     });
     $('btnFit').addEventListener('click', function () { fitPeriod(); });
 
-    // ----- scrubber -----
+    // ----- scrubber (v13: 정규화 0~1000 = 이동 인덱스 i / moves.length) -----
     scrubber.addEventListener('pointerdown', function () { scrubActive = true; });
     window.addEventListener('pointerup', function () { scrubActive = false; });
     scrubber.addEventListener('input', function () {
       stopPlayback();
-      var v = (+scrubber.value) / 1000;
-      state.t = state.domain.t0 + (state.domain.t1 - state.domain.t0) * v;
+      var n = state.moves ? state.moves.length : 0;
+      if (!n) { updateTimeUI(); return; }
+      var v = Math.max(0, Math.min(1, (+scrubber.value) / 1000));
+      var pos = v * n;
+      var mi = Math.min(n - 1, Math.floor(pos));
+      var frac = Math.max(0, Math.min(1, pos - mi));
+      var m = state.moves[mi];
+      state.playPos = m.start + m.dur * frac;
+      state.t = m.T0 + (m.T1 - m.T0) * frac;
+      trailPts.length = 0;
       updateTimeUI(); scheduleDraw();
     });
 
@@ -2492,6 +2592,9 @@
       source: state.source, fileName: state.fileName, fileBytes: state.fileBytes, parseMs: state.parseMs,
       period: { mode: state.period.mode, month: state.period.month, day: state.period.day },
       domain: [state.domain.t0, state.domain.t1], t: state.t, playing: state.playing, speed: state.speed, follow: state.follow,
+      moveSec: state.moveSec, moveIdx: playState().i, moveFrac: Math.round(playState().frac * 1000) / 1000, moveCount: state.moves ? state.moves.length : 0,
+      longMoveCount: state.moves ? state.moves.filter(function (mm) { return mm.long; }).length : 0,
+      playPos: Math.round(state.playPos), totalPlay: Math.round(state.totalPlay),
       zoomMult: zoomMult, zoomOut: ZOOM_OUT, zoomOff: zoomOff,
       totalKm: d.totalKm, actCount: d.activities ? d.activities.length : 0, visitCount: d.visits ? d.visits.length : 0,
       clusterCount: d.clusters ? d.clusters.length : 0, dayCount: d.days ? d.days.length : 0, monthCount: d.months ? d.months.length : 0,
@@ -2522,7 +2625,8 @@
     setPeriod: setPeriod,
     play: startPlayback,
     pause: stopPlayback,
-    setTime: function (t) { state.t = t; updateTimeUI(); drawCanvas(); },
+    setMoveSec: setMoveSec,
+    setTime: function (t) { seekToTime(t); updateTimeUI(); drawCanvas(); },
     setZoomMult: applyZoomMult,
     setHomeExcluded: setHomeExcluded,
     homeInfo: function () {
@@ -2552,7 +2656,7 @@
     modeBars = $('modeBars'); monthBars = $('monthBars'); topPlaces = $('topPlaces'); dayList = $('dayList'); dayCount = $('dayCount');
     topPlacesMode = $('topPlacesMode'); btnHomeExclude = $('btnHomeExclude');
     legend = $('legend'); sidebar = $('sidebar');
-    hudDate = $('hudDate'); hudTime = $('hudTime'); hudMode = $('hudMode'); hudPlace = $('hudPlace'); hudKm = $('hudKm');
+    hudDate = $('hudDate'); hudTime = $('hudTime'); hudMode = $('hudMode'); hudPlace = $('hudPlace'); hudKm = $('hudKm'); hudMove = $('hudMove');
     timeLabel = $('timeLabel'); scrubber = $('scrubber'); progLabel = $('progLabel'); speedHint = $('speedHint');
     btnPlay = $('btnPlay'); btnAll = $('btnAll'); monthSel = $('monthSel'); daySel = $('daySel');
     btnFollow = $('btnFollow'); btnSidebar = $('btnSidebar'); backdrop = $('backdrop');

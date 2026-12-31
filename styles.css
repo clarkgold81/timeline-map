@@ -140,6 +140,8 @@ ol{padding:0;list-style:none}
 .photo-json-row{margin-top:6px;gap:6px}
 .btn[disabled]{opacity:.42;cursor:not-allowed}
 .pp-noimg{font-size:11px;color:var(--dim);background:var(--panel-2);border-radius:7px;padding:6px 8px;margin-bottom:6px;text-align:center}
+.pp-noimg.pp-iso{display:flex;align-items:center;justify-content:center;gap:6px}
+.iso-badge{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.4px;color:#171207;background:var(--accent);border-radius:5px;padding:2px 6px;line-height:1.4}
 .load-progress{margin-top:10px}
 .load-bar{height:5px;border-radius:5px;background:var(--panel-2);overflow:hidden}
 .load-bar i{display:block;height:100%;width:0%;background:linear-gradient(90deg,var(--accent),#ff9f43);transition:width .15s}

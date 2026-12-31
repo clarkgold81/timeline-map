@@ -1211,11 +1211,15 @@
   //  · 0.2초/일(10×)         : 도시 줌 상한 10.6 → 9.6
   //  · 하루 보기              : 가까이 볼 수 있게 상한 +1.5 완화(기본 기준 -1.0 반영 후 +1.5)
   // 4초/일·2초/일은 비행 줌아웃까지 기존 연출을 그대로 두기 위해 줌 변화 속도 제한을 사실상 걸지 않는다.
+  // v11: v8(느긋)과 v9(빠릿)의 정확히 중간 — 이동하는 느낌이 살아 있도록 줌 전환 시상수·속도를 완만하게.
+  //   tauZoomOut 400/460/540/640(v8) ↔ 160/180/200/240(v9) → 280/320/370/430
+  //   tauZoomIn  320/360/420/480(v8) ↔ 120/140/160/180(v9) → 220/250/290/330
+  //   zoomOutPerSec/zoomInPerSec: 2·4초/일 18/18 · 1초/일 10/10 · 0.5초/일 6.5/7 · 0.2초/일 5/5.5
   var ZOOM_LIMITS = [
-    { maxSpeed: 1, cap: 14.5, zoomOutPerSec: 30, zoomInPerSec: 30, tauZoomOut: 160, tauZoomIn: 120, zoomHyst: 0.15, tauPan: 240, panPerSec: 3.0, panDead: 0.08, flightAmp: 1.0, flightEase: 0.20 },
-    { maxSpeed: 2, cap: 12.0, zoomOutPerSec: 14, zoomInPerSec: 14, tauZoomOut: 180, tauZoomIn: 140, zoomHyst: 0.25, tauPan: 300, panPerSec: 1.8, panDead: 0.24, flightAmp: 0.9, flightEase: 0.25 },
-    { maxSpeed: 4, cap: 10.7, zoomOutPerSec: 9, zoomInPerSec: 10, tauZoomOut: 200, tauZoomIn: 160, zoomHyst: 0.35, tauPan: 400, panPerSec: 1.0, panDead: 0.42, flightAmp: 0.8, flightEase: 0.30 },
-    { maxSpeed: Infinity, cap: 9.6, zoomOutPerSec: 7, zoomInPerSec: 8, tauZoomOut: 240, tauZoomIn: 180, zoomHyst: 0.45, tauPan: 560, panPerSec: 0.6, panDead: 0.55, flightAmp: 0.75, flightEase: 0.30 }
+    { maxSpeed: 1, cap: 14.5, zoomOutPerSec: 18, zoomInPerSec: 18, tauZoomOut: 280, tauZoomIn: 220, zoomHyst: 0.15, tauPan: 240, panPerSec: 3.0, panDead: 0.08, flightAmp: 1.0, flightEase: 0.20 },
+    { maxSpeed: 2, cap: 12.0, zoomOutPerSec: 10, zoomInPerSec: 10, tauZoomOut: 320, tauZoomIn: 250, zoomHyst: 0.25, tauPan: 300, panPerSec: 1.8, panDead: 0.24, flightAmp: 0.9, flightEase: 0.25 },
+    { maxSpeed: 4, cap: 10.7, zoomOutPerSec: 6.5, zoomInPerSec: 7, tauZoomOut: 370, tauZoomIn: 290, zoomHyst: 0.35, tauPan: 400, panPerSec: 1.0, panDead: 0.42, flightAmp: 0.8, flightEase: 0.30 },
+    { maxSpeed: Infinity, cap: 9.6, zoomOutPerSec: 5, zoomInPerSec: 5.5, tauZoomOut: 430, tauZoomIn: 330, zoomHyst: 0.45, tauPan: 560, panPerSec: 0.6, panDead: 0.55, flightAmp: 0.75, flightEase: 0.30 }
   ];
   function camProfile() {
     var s = state.speed || 2, i, p = ZOOM_LIMITS[ZOOM_LIMITS.length - 1];
@@ -1295,8 +1299,8 @@
     if (camTargetZ === null) camTargetZ = wantZ;
     else if (Math.abs(wantZ - camTargetZ) > hyst) camTargetZ = wantZ;
     var tz = camTargetZ;
-    // v9: 카메라 따라가기 빠릿빠릿하게 — 줌 감쇠 시상수(tauZoomOut/In)를 기존의 절반 이하로 줄여 목표 줌에 즉시 붙는다.
-    var tauZ = tz < z ? (isFlight ? Math.min(prof.tauZoomOut, 160) : prof.tauZoomOut) : (isFlight ? Math.min(prof.tauZoomIn, 120) : prof.tauZoomIn);
+    // v11: v8과 v9의 중간 — 줌 감쇠 시상수(tauZoomOut/In)를 중간값으로 두어 이동하는 느낌을 살린다(비행 중 상한 260/220ms).
+    var tauZ = tz < z ? (isFlight ? Math.min(prof.tauZoomOut, 260) : prof.tauZoomOut) : (isFlight ? Math.min(prof.tauZoomIn, 220) : prof.tauZoomIn);
     var dZ = (tz - z) * (1 - Math.exp(-dt / tauZ));
     var maxUp = (isFlight ? 30 : prof.zoomInPerSec) * dt / 1000, maxDown = (isFlight ? 30 : prof.zoomOutPerSec) * dt / 1000;
     if (dZ > maxUp) dZ = maxUp; else if (dZ < -maxDown) dZ = -maxDown;
@@ -1906,13 +1910,27 @@
   // Photos (EXIF) — 헤더 64KB만 읽는 경량 일괄 스캔 + 이어붙이기/중복제거 + 위치 JSON 저장·불러오기
   // =====================================================================
   var PHOTO_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3v12H4V7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
-  var PHOTO_HEAD_BYTES = 65536; // 파일 맨 앞 64KB만 잘라 EXIF를 읽는다 (전체 파일 로드 금지)
+  var PHOTO_HEAD_BYTES = 65536; // 파일 맨 앞 64KB만 잘라 EXIF를 읽는다 (전체 파일 로드 금지 — HEIC도 meta/Exif item만 추가 슬라이스)
   var PHOTO_SCAN_LIMIT = 5000;  // 한 번에 고른 사진의 안전상한
   var MAX_PHOTO_THUMBS = 40;    // 메모리 보호: 최근 40장만 썸네일(ObjectURL) 유지
   var PHOTO_PIN_LIMIT = 250;    // 이보다 많으면 가벼운 원형 마커로 그린다
 
-  function isJpegFile(f) {
-    return /^image\/jpe?g$/i.test(f.type || '') || /\.jpe?g$/i.test(f.name || '');
+  // 사진 종류: JPEG / HEIC·HEIF / AVIF (MIME이 비어 있어도 확장자로 판별 — 안드로이드 선택기 대응)
+  function photoKindOf(f) {
+    var t = String((f && f.type) || '').toLowerCase();
+    var n = String((f && f.name) || '').toLowerCase();
+    if (/^image\/jpe?g$/.test(t) || /\.jpe?g$/.test(n)) return 'jpeg';
+    if (/^image\/(heic|heif)$/.test(t) || /\.(heic|heif)$/.test(n)) return 'heic';
+    if (/^image\/(avif)$/.test(t) || /\.avif$/.test(n)) return 'avif';
+    return '';
+  }
+  function isPhotoFile(f) { return !!photoKindOf(f); }
+  function photoKindByName(name) {
+    var n = String(name || '').toLowerCase();
+    if (/\.(heic|heif)$/.test(n)) return 'heic';
+    if (/\.avif$/.test(n)) return 'avif';
+    if (/\.jpe?g$/.test(n)) return 'jpeg';
+    return '';
   }
   // 중복 판별 키: (촬영시각 + 좌표) 또는 (파일명 + 크기)
   function photoKeyOf(rec) {
@@ -1922,8 +1940,16 @@
 
   function photoPopup(p) {
     var wrap = document.createElement('div'); wrap.className = 'photo-pop';
+    var kind = p.kind || photoKindByName(p.name);
     if (p.url) {
       var img = document.createElement('img'); img.src = p.url; img.alt = p.name || '사진'; wrap.appendChild(img);
+    } else if (kind === 'heic' || kind === 'avif') {
+      // HEIC/HEIF·AVIF는 브라우저 <img> 디코딩이 안 되는 경우가 많아 썸네일 대신 배지 플레이스홀더
+      var ph = document.createElement('div'); ph.className = 'pp-noimg pp-iso';
+      var bd = document.createElement('span'); bd.className = 'iso-badge'; bd.textContent = kind === 'heic' ? 'HEIC' : 'AVIF';
+      ph.appendChild(bd);
+      ph.appendChild(document.createTextNode(' 썸네일 생략'));
+      wrap.appendChild(ph);
     } else {
       var no = document.createElement('div'); no.className = 'pp-noimg';
       no.textContent = '위치 정보만 저장된 사진 (미리보기 생략)';
@@ -1962,32 +1988,32 @@
   function handlePhotoFiles(fileList) {
     var arr = Array.prototype.slice.call(fileList || []);
     if (!arr.length) return;
-    var jpegs = arr.filter(isJpegFile);
-    var notJpeg = arr.length - jpegs.length;
-    if (!jpegs.length) {
+    var photos = arr.filter(isPhotoFile);
+    var notPhoto = arr.length - photos.length;
+    if (!photos.length) {
       photoInfo.hidden = false;
-      photoInfo.textContent = 'JPEG(.jpg) 사진을 찾지 못했어요' + (notJpeg ? ' — JPEG 아님 ' + notJpeg + '장' : '');
-      toast('GPS 위치가 담긴 JPEG 사진을 찾지 못했어요');
+      photoInfo.textContent = 'JPEG·HEIC 사진을 찾지 못했어요' + (notPhoto ? ' — 사진 아님 ' + notPhoto + '장' : '');
+      toast('GPS 위치가 담긴 JPEG·HEIC 사진을 찾지 못했어요');
       return;
     }
-    if (jpegs.length > PHOTO_SCAN_LIMIT) jpegs = jpegs.slice(0, PHOTO_SCAN_LIMIT);
+    if (photos.length > PHOTO_SCAN_LIMIT) photos = photos.slice(0, PHOTO_SCAN_LIMIT);
     (async function () {
-      var total = jpegs.length, withGps = 0, withDate = 0, dup = 0, noExif = 0, bad = 0, scanned = 0;
+      var total = photos.length, withGps = 0, withDate = 0, dup = 0, noExif = 0, noGps = 0, bad = 0, scanned = 0;
       var fresh = []; // 이번에 새로 추가된 GPS 사진 (최근 것만 File을 들고 있는다)
       photoInfo.hidden = false;
       photoInfo.textContent = '사진 스캔 중… 0 / ' + total + '장';
       await nextFrame();
       for (var i = 0; i < total; i++) {
-        var f = jpegs[i];
+        var f = photos[i];
         try {
-          // 파일 전체를 읽지 않는다 — 맨 앞 64KB(EXIF 헤더)만 슬라이스해서 읽음
-          var buf = await f.slice(0, PHOTO_HEAD_BYTES).arrayBuffer();
-          var ex = window.ExifReader ? window.ExifReader.parseJpeg(buf) : null;
+          // 파일 전체를 읽지 않는다 — JPEG는 맨 앞 64KB, HEIC/HEIF는 64KB 헤드 + (필요하면) meta와 Exif item만 슬라이스
+          var ex = window.ExifReader ? await window.ExifReader.parseFile(f) : null;
           if (!ex) { noExif++; }
           else {
             if (ex.dateMs) withDate++;
             if (ex.lat !== null && ex.lng !== null) {
-              var rec = { name: f.name || '사진', lat: ex.lat, lng: ex.lng, dateMs: ex.dateMs || null, size: f.size || 0 };
+              var kind = photoKindOf(f) || 'jpeg';
+              var rec = { name: f.name || '사진', lat: ex.lat, lng: ex.lng, dateMs: ex.dateMs || null, size: f.size || 0, kind: kind };
               var key = photoKeyOf(rec);
               if (state.photoKeys[key]) { dup++; }
               else {
@@ -2000,7 +2026,7 @@
                 // 썸네일용 File 참조는 최근 MAX_PHOTO_THUMBS장만 유지
                 if (fresh.length > MAX_PHOTO_THUMBS) fresh[fresh.length - 1 - MAX_PHOTO_THUMBS]._file = null;
               }
-            }
+            } else { noGps++; }
           }
         } catch (err) { bad++; }
         scanned++;
@@ -2009,9 +2035,9 @@
         }
         if (i % 24 === 23) await nextFrame();
       }
-      // 새 사진 중 최근 MAX_PHOTO_THUMBS장에만 ObjectURL 썸네일 부여 (나머지는 메타데이터만 — 폰 메모리 보호)
+      // 새 사진 중 최근 MAX_PHOTO_THUMBS장에만 ObjectURL 썸네일 부여 (JPEG만 — HEIC/HEIF/AVIF는 <img> 디코딩이 안 되는 경우가 많아 배지로 표시)
       fresh.forEach(function (p) {
-        if (p._file) { try { p.url = URL.createObjectURL(p._file); } catch (e) {} }
+        if (p._file && p.kind === 'jpeg') { try { p.url = URL.createObjectURL(p._file); } catch (e) {} }
         p._file = null;
       });
       var withUrl = state.photos.filter(function (p) { return p.url; });
@@ -2026,13 +2052,14 @@
       var msg = '사진 총 ' + state.photos.length.toLocaleString() + '장 (GPS) · 이번 스캔 ' + total.toLocaleString() + '장 중 새 위치 ' + withGps.toLocaleString() + '장';
       if (dup) msg += ' · 중복 ' + dup.toLocaleString() + '장 건너뜀';
       if (noExif) msg += ' · EXIF 없음 ' + noExif.toLocaleString() + '장';
+      if (noGps) msg += ' · GPS 없음 ' + noGps.toLocaleString() + '장';
       if (bad) msg += ' · 읽기 실패 ' + bad.toLocaleString() + '장';
-      if (notJpeg) msg += ' · JPEG 아님 ' + notJpeg.toLocaleString() + '장';
+      if (notPhoto) msg += ' · 사진 아님 ' + notPhoto.toLocaleString() + '장';
       msg += ' — 사진은 브라우저 밖으로 나가지 않아요.';
       photoInfo.textContent = msg;
       if (withGps) toast('사진 ' + withGps + '장의 위치를 지도에 올렸어요 (총 ' + state.photos.length + '장)');
       else if (dup) toast('이미 올린 사진 ' + dup + '장은 건너뛰었어요');
-      else toast('GPS 위치가 담긴 JPEG 사진을 찾지 못했어요');
+      else toast('GPS 위치가 담긴 JPEG·HEIC 사진을 찾지 못했어요');
     })();
   }
 
@@ -2338,7 +2365,7 @@
       e.preventDefault(); dragDepth = 0; dropOverlay.hidden = true;
       var files = Array.prototype.slice.call(e.dataTransfer.files || []);
       if (!files.length) return;
-      var imgs = files.filter(function (f) { return /^image\//.test(f.type || '') && /jpe?g/i.test(f.type || f.name || ''); });
+      var imgs = files.filter(isPhotoFile);
       var others = files.filter(function (f) { return imgs.indexOf(f) < 0; });
       if (others.length) handleFile(others[0]);
       if (imgs.length) handlePhotoFiles(imgs);

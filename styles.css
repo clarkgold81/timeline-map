@@ -415,11 +415,6 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;
 }
 .speed-hint{font-size:11px;color:var(--muted);white-space:nowrap;margin-left:2px}
-.btn-toggle{
-  height:38px;padding:0 12px;border-radius:10px;border:1px solid var(--line-2);background:transparent;
-  font-size:12.5px;font-weight:650;color:var(--dim);white-space:nowrap;
-}
-.btn-toggle[aria-pressed="true"]{background:rgba(110,231,160,.13);border-color:rgba(110,231,160,.45);color:#9df0bf}
 .zoom-ctl{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;min-width:0}
 .zoom-label{font-size:11px;font-weight:600;color:var(--muted);white-space:nowrap;letter-spacing:-.01em}
 .playbar .zoom-ctl select{height:38px;width:auto;padding:0 21px 0 9px;font-size:12.5px;font-weight:650;background-position:right 5px center}
@@ -468,7 +463,7 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   .ctrl-group.view .btn-fit{width:38px;padding:0}
   .btn-play{width:40px;height:40px}
   .btn-ctrl{width:36px;height:36px}
-  .seg-btn,.btn-toggle,.playbar select{height:36px}
+  .seg-btn,.playbar select{height:36px}
   .zoom-label{display:none}
   .playbar .zoom-ctl select{height:36px;padding:0 19px 0 7px;font-size:12px}
   .legend{display:none}
@@ -496,7 +491,6 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   #btnPng{width:38px;padding:0}
   .speed .step-btn{width:40px;min-width:40px}
   .speed .speed-value{min-width:64px}
-  .btn-toggle{padding:0 9px;font-size:12px}
   .time-label{font-size:11.5px;max-width:46%;overflow:hidden;text-overflow:ellipsis}
   .prog-label{width:60px;font-size:10.5px}
   .stat b{font-size:15.5px}
@@ -513,8 +507,6 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   .speed .step-btn{width:36px;min-width:36px;height:32px;font-size:16px}
   .speed .speed-value{height:32px;min-width:56px;font-size:12.5px}
   .speed-label{font-size:10.5px;margin-right:0}
-  .btn-toggle{height:34px;padding:0 5px}
-  .follow-ico{display:none}
   .ctrl-group.view .btn-fit{width:33px}
   .playbar .zoom-ctl select{height:34px;padding:0 18px 0 5px;font-size:11.5px}
   .seg-btn,.playbar select{height:34px;font-size:12px}

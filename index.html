@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0a0e15">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d131d'/%3E%3Cpath d='M12 44c9-2 10-16 20-16s8 9 20-6' stroke='%23FFD166' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='51' cy='23' r='5' fill='%234FA3FF'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=3">
+<link rel="stylesheet" href="styles.css?v=4">
 </head>
 <body>
 <div id="app" class="app" data-sidebar="closed">
@@ -62,9 +62,13 @@
               <svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 16V5m0 0l-4 4m4-4l4 4M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </div>
             <div class="upload-copy">
-              <p class="upload-title">Timeline.json을 여기에 끌어다 놓기</p>
-              <p class="upload-sub">또는 <button class="link-btn" id="btnChoose" type="button">파일 선택</button> · Google 지도 앱 <b>설정 → 위치 → 타임라인 → 타임라인 데이터 내보내기</b></p>
+              <p class="upload-title">타임라인 JSON을 여기에 끌어다 놓기</p>
+              <p class="upload-sub">또는 <button class="link-btn" id="btnChoose" type="button">파일 선택</button> · 안드로이드 <b>Timeline.json</b> · 아이폰 <b>location-history.json</b></p>
             </div>
+          </div>
+          <div class="upload-guide" aria-label="타임라인 내보내는 방법">
+            <p><b>안드로이드</b> 설정 → 위치 → 위치 서비스 → 타임라인 → 타임라인 데이터 내보내기</p>
+            <p><b>아이폰</b> Google 지도 앱 → 프로필 → 설정 → 개인 콘텐츠 → 타임라인 데이터 내보내기 → 파일에 저장</p>
           </div>
           <p class="privacy-note">🔒 파일은 <b>브라우저 안에서만</b> 열고 분석해요. 어디에도 업로드·전송하지 않고, 새로고침하면 메모리에서 사라집니다.</p>
           <input type="file" id="fileInput" accept=".json,application/json,application/octet-stream,text/plain" aria-label="Timeline.json 파일 선택" hidden>
@@ -195,6 +199,6 @@
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="demo-data.js"></script>
 <script src="exif.js"></script>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

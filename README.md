@@ -1,10 +1,10 @@
 # Timeline Map — 내 1년 이동 지도 (독립 웹 버전)
 
-Google 지도 타임라인 내보내기 파일(**Timeline.json**)을 브라우저에서만 읽어
+Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json** · 아이폰 **location-history.json**)을 브라우저에서만 읽어
 1년의 이동을 실제 지도 위에 재생·분석하는 **정적 웹 앱 MVP**입니다.
 빌드 도구·서버·데이터베이스·API 키가 필요 없고, 폴더를 그대로 GitHub Pages / Vercel / Cloudflare Pages에 올리면 끝납니다.
 
-- 라이브 데모 데이터: 가상의 서울 일상 · 부산 여행 · 도쿄 여행 (실제 기록 아님)
+- 라이브 데모 데이터: 가상의 **세계 일주** (서울 → 도쿄 → 방콕 → 두바이 → 파리 → 런던 → 뉴욕 → 샌프란시스코 → 서울, 실제 기록 아님)
 - 지도: Leaflet 1.9.4 (로컬 vendored) + Esri World Dark Gray 타일 (키 없음) + OpenStreetMap 기본 지도
 - 렌더링: 지도 위 Canvas 오버레이(이동수단별 `Path2D` 배치) — 수만 GPS 점도 가볍게 재생
 
@@ -16,12 +16,12 @@ Google 지도 타임라인 내보내기 파일(**Timeline.json**)을 브라우�
 |---|---|
 | 업로드 | 드래그&드롭 · 파일 선택 (`<input type="file" accept=".json,application/json,application/octet-stream,text/plain">`). 파일명·MIME으로 미리 거부하지 않고 내용을 읽어 판단(안드로이드 선택기 대응). 33.6MB(3,595 세그먼트) 파일을 약 **90ms**에 파싱 |
 | 업로드 상태 | 진행 바 · 드로어 안에 계속 남는 결과/오류 배너(`#uploadNote`) · `File.text()` 실패 시 `FileReader` 폴백 · rAF가 멈춰 있어도 `setTimeout` 폴백으로 진행 |
-| 파싱 | `semanticSegments`의 `timelinePath` · `activity` · `visit`만 사용, **`rawSignals`는 아예 읽지 않음** (문자열에서 `semanticSegments` 배열 블록만 잘라 `JSON.parse`) |
+| 파싱 | `semanticSegments`의 `timelinePath` · `activity` · `visit`만 사용, **`rawSignals`는 아예 읽지 않음** (문자열에서 `semanticSegments` 배열 블록만 잘라 `JSON.parse`) · 아이폰 `location-history.json`처럼 **최상위가 배열**인 파일도 지원 (`timelinePath` 점 시각은 `time` 또는 `durationMinutesOffsetFromStartTime` 폴백) |
 | 이동수단 | 도보 · 러닝 · 지하철 · 버스 · 차량 · 기차 · 자전거 · 오토바이 · 비행 · 기타 — 색상 구분 + 클릭 필터(숨기기/보이기) |
 | 방문지 | 방문(`visit`)을 **100m 근접 클러스터**로 묶고 방문 횟수 **Top 10** · 클릭 시 확대 + 상세 팝업 |
 | 재생 | `1× = 2초/일` (`0.5× 4초/일`, `1× 2초/일`, `2× 1초/일`, `4× 0.5초/일`, `10× 0.2초/일`), 하루 보기는 `1× = 16초`(`10× = 1.6초`). 스크러버 · 이전/다음 날짜 · 처음으로 · 일시정지 |
 | 기간 필터 | 전체 / 월별(12개월 막대 클릭) / 하루(기록 있는 날 목록) |
-| 자동 추적 카메라 | 재생 중 현재 위치를 부드럽게 따라가고, 하루 보기에서는 이동수단에 맞춰 줌(도보 15 · 지하철/버스 12.5 · 차량 13.5 · 비행 4.5). 지도를 직접 드래그하면 자동 추적이 꺼짐 |
+| 자동 추적 카메라 | **시네마틱 자동 추적** — 재생 중 현재 위치를 부드럽게 따라가며 이동수단·거리에 맞춰 동적 줌인·줌아웃 (도보 15 · 러닝 14.5 · 지하철/버스/차량 11.5–13.5 · **비행 3단계**: 출발 도시(11.5) → 대권 아크 크루즈(거리에 비례해 2.5–5.0) → 도착 도시(11.5), 비행 구간은 시간을 천천히 흘려 1×에서 약 2.2초 크루즈). 지도를 직접 드래그/휠/핀치하면 자동 추적이 꺼짐 |
 | 통계 | 총 이동 거리 · 기간 · 기록 일수 · 활동 · 방문 · 방문지, 이동수단별 막대, 월별 막대, 자주 간 곳 Top 10, 일자별 타임라인 |
 | 공유 | **현재 화면 PNG 저장** — 타일 + 경로 + 커서 + 날짜/누적 km 카드 + "브라우저에서만 처리" 워터마크 |
 | 보너스 | **로컬 사진 EXIF** — JPEG의 GPS·촬영 시각을 순수 JS(`exif.js`)로 읽어 지도에 사진 핀 표시 (사진도 서버 전송 0) |
@@ -44,7 +44,7 @@ web-apps/timeline-map/
 ├── index.html            화면 구조 (헤더 · 사이드바 · 지도 · 재생바)
 ├── styles.css            다크 테마 · 반응형 (320/390/1280)
 ├── app.js                파싱 · 집계 · Canvas 렌더 · 재생 · UI · PNG 내보내기
-├── demo-data.js          가상의 데모 Timeline (서울·부산·도쿄, 27일 · 12개월)
+├── demo-data.js          가상의 세계 일주 데모 Timeline (8개 도시 · 장거리 비행 8편 · 12개월)
 ├── exif.js               경량 JPEG EXIF 파서 (GPS · DateTimeOriginal · OffsetTimeOriginal)
 ├── vendor/leaflet/       Leaflet 1.9.4 (BSD-2, 오프라인 벤더링)
 └── README.md
@@ -56,11 +56,14 @@ web-apps/timeline-map/
 
 ## 3. 내보내기 파일 준비 (Google 지도 앱)
 
-1. Google 지도 앱 → 프로필 → **설정 → 위치 → 위치 서비스 → 타임라인**
-2. **타임라인 데이터 내보내기** → `Timeline.json` 저장 (수십 MB)
-3. 이 웹 앱에서 **[내 파일 올리기]** 또는 첫 화면 왼쪽 패널에 드래그&드롭
+- **안드로이드**: 설정 → 위치 → 위치 서비스 → 타임라인 → **타임라인 데이터 내보내기** → `Timeline.json` 저장
+- **아이폰**: Google 지도 앱 → 프로필 → 설정 → 개인 콘텐츠 → **타임라인 데이터 내보내기** → 파일에 저장 → `location-history.json`
 
-형식: `{ "semanticSegments": [ { "startTime", "endTime", "timelinePath" | "activity" | "visit" }, ... ], "rawSignals": [...], "userLocationProfile": {"frequentPlaces": [...]} }`
+이 웹 앱에서 **[내 파일 올리기]** 또는 첫 화면 왼쪽 패널에 드래그&드롭
+
+형식:
+- 안드로이드 `Timeline.json`: `{ "semanticSegments": [ { "startTime", "endTime", "timelinePath" | "activity" | "visit" }, ... ], "rawSignals": [...], "userLocationProfile": {"frequentPlaces": [...]} }`
+- 아이폰 `location-history.json`: 최상위가 배열 `[ { "startTime", "endTime", "visit" | "activity" | "timelinePath" }, ... ]` — `timelinePath` 점 시각이 `durationMinutesOffsetFromStartTime`이어도 자동 처리
 - `visit.topCandidate.semanticType`이 `INFERRED_HOME`/`INFERRED_WORK`이고 `frequentPlaces`에 `HOME`/`WORK` 라벨이 있으면 클러스터를 **집 / 직장**으로 표시합니다. (집·직장이 100m 안이면 `집·직장`)
 - Google 내보내기에는 장소 **이름**이 없으므로 나머지는 `장소 1`, `장소 2`… 로 표시됩니다(팝업에 좌표·머문 시간·처음/마지막 방문 표시). `topCandidate.name` 필드가 있으면 그 이름을 사용합니다.
 - `timelinePath` 점은 같은 시간대의 `activity` 구간 안에 들어가는 점만 실제 경로로 이어 그립니다(나머지 정지 중 점은 무시). `activity`가 하나도 없는 파일이면 `timelinePath` 전체를 `기타` 경로로 그립니다.

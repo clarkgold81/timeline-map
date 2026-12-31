@@ -203,7 +203,7 @@
       if (!Array.isArray(segs)) throw new Error('semanticSegments 형식이 아니에요');
       return { segments: segs, frequent: extractFrequent(profileObj) };
     }
-    // 형식이 다르면 전체 JSON.parse로 안전하게
+    // 형식이 다르면 전체 JSON.parse로 안전하게 (아이폰 location-history.json은 최상위가 배열)
     var full;
     try { full = JSON.parse(text); } catch (e) { throw new Error('JSON 파일이 아니에요'); }
     var s2 = Array.isArray(full) ? full : (full && full.semanticSegments);
@@ -252,7 +252,13 @@
               var it = arr[j];
               var ll = parseLL(it && it.point);
               if (!ll) continue;
-              var tt = Date.parse(it.time);
+              // 안드로이드 Timeline.json은 time(ISO), 아이폰 location-history.json은
+              // durationMinutesOffsetFromStartTime(시작 + 분)으로 점 시각을 줄 수 있다
+              var tt = it.time ? Date.parse(it.time) : NaN;
+              if (!isFinite(tt) && it.durationMinutesOffsetFromStartTime != null) {
+                var offMin = parseFloat(it.durationMinutesOffsetFromStartTime);
+                if (isFinite(offMin)) tt = st + offMin * 60000;
+              }
               if (!isFinite(tt)) continue;
               pts.push({ t: tt, lat: ll[0], lng: ll[1] });
             }
@@ -279,10 +285,17 @@
     var dot = Math.max(-1, Math.min(1, A[0] * B[0] + A[1] * B[1] + A[2] * B[2]));
     var om = Math.acos(dot), so = Math.sin(om) || 1e-9;
     var out = [];
+    var prevLng = null;
     for (var i = 0; i <= n; i++) {
       var f = i / n, ka = Math.sin((1 - f) * om) / so, kb = Math.sin(f * om) / so;
       var x = ka * A[0] + kb * B[0], y = ka * A[1] + kb * B[1], z = ka * A[2] + kb * B[2];
       var lat = Math.atan2(z, Math.sqrt(x * x + y * y)) / rad, lng = Math.atan2(y, x) / rad;
+      // 날짜변경선(±180°)을 넘는 장거리 비행도 경도가 연속으로 이어지게 이어붙인다
+      if (prevLng !== null) {
+        while (lng - prevLng > 180) lng -= 360;
+        while (lng - prevLng < -180) lng += 360;
+      }
+      prevLng = lng;
       out.push([lat, lng, t0 + (t1 - t0) * f]);
     }
     return out;
@@ -531,7 +544,7 @@
     var def = TILE_DEFS[kind];
     tileStyle = kind;
     tileErr = 0; tileOk = 0;
-    var opts = { crossOrigin: 'anonymous', minZoom: 2, maxZoom: 19, attribution: def.attribution };
+    var opts = { crossOrigin: 'anonymous', minZoom: 1, maxZoom: 19, attribution: def.attribution };
     if (def.baseOpts) for (var k in def.baseOpts) opts[k] = def.baseOpts[k];
     tileLayer = L.tileLayer(def.base, opts);
     tileLayer.on('tileload', function () { tileOk++; });
@@ -539,7 +552,7 @@
     tileLayer.addTo(map);
     if (def.extra) {
       def.extra.forEach(function (ex) {
-        var eo = { crossOrigin: 'anonymous', minZoom: 2, maxZoom: 19 };
+        var eo = { crossOrigin: 'anonymous', minZoom: 1, maxZoom: 19 };
         if (ex.opts) for (var q in ex.opts) eo[q] = ex.opts[q];
         var l = L.tileLayer(ex.url, eo);
         l.on('tileerror', function () {});
@@ -553,7 +566,7 @@
 
   function initMap() {
     map = L.map('map', {
-      zoomControl: false, attributionControl: true, minZoom: 2, maxZoom: 19,
+      zoomControl: false, attributionControl: true, minZoom: 1, maxZoom: 19,
       worldCopyJump: true, preferCanvas: true, zoomSnap: 0, wheelPxPerZoomLevel: 110
     });
     map.setView([36.4, 129.0], 6);
@@ -577,6 +590,14 @@
       if (state.follow) {
         setFollow(false);
         toast('지도를 직접 움직여 자동 추적을 껐어요 — 다시 켜려면 [◎ 자동 추적]');
+      }
+    });
+    // 휠·핀치 줌으로 직접 확대·축소해도 자동 추적에서 자연스럽게 빠져나간다 (우리 카메라 이동은 제외)
+    map.on('zoomstart', function () {
+      if (camDriving) return;
+      if (state.follow) {
+        setFollow(false);
+        toast('지도를 직접 확대·축소해 자동 추적을 껐어요 — 다시 켜려면 [◎ 자동 추적]');
       }
     });
 
@@ -736,7 +757,19 @@
     var sw = view.getSouth() - 0.02, ne = view.getNorth() + 0.02, we = view.getWest() - 0.02, ea = view.getEast() + 0.02;
     var wrapWorld = (ea - we) >= 359;
     var zoom = map.getZoom();
-    var proj = function (lat, lng) { return map.latLngToContainerPoint([lat, lng]); };
+    // 경도가 ±360을 넘어 붙은 좌표(날짜변경선을 넘는 비행 아크 등)는 경로 하나를 통째로
+    // 현재 지도 사본에 맞춰 같은 만큼(±360의 정수배)만 옮겨 그린다 — 점마다 따로 돌리면 아크가 끊긴다.
+    var cLng = map.getCenter().lng;
+    var projShift = 0;
+    var proj = function (lat, lng) { return map.latLngToContainerPoint([lat, lng + projShift]); };
+    function shiftFor(midLng) { return Math.round((cLng - midLng) / 360) * 360; }
+    function lngVisible(minL, maxL) {
+      if (wrapWorld) return true;
+      for (var kk = -1; kk <= 1; kk++) {
+        if (maxL + kk * 360 >= we && minL + kk * 360 <= ea) return true;
+      }
+      return false;
+    }
 
     state.cursor = computeCursor(T, dom);
     var cur = state.cursor;
@@ -754,8 +787,9 @@
       if (tB < tA) continue;
       var frac = (a.t1 > a.t0) ? Math.max(0, Math.min(1, (tB - a.t0) / (a.t1 - a.t0))) : 1;
       kmNow += a.dist * frac;
-      if (a.maxLat < sw || a.minLat > ne || (!wrapWorld && (a.maxLng < we || a.minLng > ea))) continue;
+      if (a.maxLat < sw || a.minLat > ne || !lngVisible(a.minLng, a.maxLng)) continue;
       var p2 = paths[a.mode] || (paths[a.mode] = new Path2D());
+      projShift = shiftFor((a.minLng + a.maxLng) / 2);
       if (tA <= a.t0 && tB >= a.t1) traceFull(p2, a, proj);
       else tracePartial(p2, a, tA, tB, proj);
     }
@@ -776,6 +810,7 @@
     if (activeAct && !hidden[activeAct.mode]) {
       var col = (MODE_MAP[activeAct.mode] || MODE_MAP.other).color;
       var ap = new Path2D();
+      projShift = shiftFor((activeAct.minLng + activeAct.maxLng) / 2);
       tracePartial(ap, activeAct, Math.max(activeAct.t0, dom.t0), Math.min(T, activeAct.t1, dom.t1), proj);
       ctx.save();
       ctx.strokeStyle = col; ctx.globalAlpha = 0.22; ctx.lineWidth = 10; ctx.stroke(ap);
@@ -798,7 +833,8 @@
         if (T >= v.t0 && T <= v.t1) inNow = true;
       }
       if (!n) continue;
-      if (c.lat < sw || c.lat > ne || (!wrapWorld && (c.lng < we || c.lng > ea))) continue;
+      if (c.lat < sw || c.lat > ne || !lngVisible(c.lng, c.lng)) continue;
+      projShift = shiftFor(c.lng);
       var pt = proj(c.lat, c.lng);
       var r = 3.2 + Math.min(13, Math.sqrt(n) * 2.3);
       ctx.beginPath(); ctx.arc(pt.x, pt.y, r, 0, TAU);
@@ -849,6 +885,7 @@
 
     // ---- 3) 현재 위치 커서 ----
     if (cur && cur.lat != null) {
+      projShift = shiftFor(cur.lng);
       var cp = proj(cur.lat, cur.lng);
       var ccol = cur.mode && MODE_MAP[cur.mode] ? MODE_MAP[cur.mode].color : '#FFD166';
       if (state.playing) {
@@ -903,6 +940,17 @@
     btnPlay.classList.remove('playing');
     btnPlay.setAttribute('aria-label', '재생');
   }
+  function actAtTime(T) {
+    var d = state.data;
+    if (!d || !d.activities.length) return null;
+    var acts = d.activities;
+    var idx = lastWithT0LE(acts, T);
+    for (var k = idx; k >= Math.max(0, idx - 2); k--) {
+      var a = acts[k];
+      if (a && T >= a.t0 && T <= a.t1) return a;
+    }
+    return null;
+  }
   function tick(now) {
     rafId = 0;
     if (!state.playing) return;
@@ -910,11 +958,24 @@
     var dt = Math.min(120, now - lastNow); lastNow = now;
     var span = state.domain.t1 - state.domain.t0;
     var rate = span / (baseDuration() / state.speed);
+    // 시네마틱 비행: FLYING 구간에서는 시간을 천천히 흘려 보내
+    // 출발지 줌아웃 → 대권 아크 크루즈 → 도착지 줌인을 눈으로 따라갈 수 있게 한다 (1×에서 약 2.2초)
+    var fa = actAtTime(state.t);
+    if (fa && fa.mode === 'flight' && fa.t1 > fa.t0) {
+      var shotMs = Math.max(650, 2200 / Math.sqrt(state.speed || 1));
+      var wantRate = (fa.t1 - fa.t0) / shotMs;
+      if (wantRate < rate) rate = wantRate;
+    }
     state.t += dt * rate;
-    if (state.t >= state.domain.t1) { state.t = state.domain.t1; stopPlayback(); }
+    var ended = false;
+    if (state.t >= state.domain.t1) { state.t = state.domain.t1; stopPlayback(); ended = true; }
     updateTimeUI();
     drawCanvas();
-    smoothCamera(dt);
+    if (ended) {
+      if (state.follow) fitPeriod(); // 재생이 끝나면 전체 기간 뷰로 복귀
+    } else {
+      smoothCamera(dt);
+    }
     if (state.playing) rafId = requestAnimationFrame(tick);
   }
 
@@ -922,45 +983,70 @@
     state.follow = !!on;
     btnFollow.setAttribute('aria-pressed', state.follow ? 'true' : 'false');
   }
-  function desiredZoom(cur) {
+  // 비행 3단계 줌: 출발 도시(≈11.5) → 크루즈(거리에 비례해 2.5~5.0) → 도착 도시(≈11.5)
+  function flightZoom(a, T) {
+    var p = (a.t1 > a.t0) ? (T - a.t0) / (a.t1 - a.t0) : 0.5;
+    p = Math.max(0, Math.min(1, p));
+    var km = a.dist || 0;
+    var zc = Math.max(2.5, Math.min(5.0, 5.25 - km * 0.0003));
+    var zCity = 11.5;
+    var e = 0.2, f;
+    if (p < e) f = p / e;
+    else if (p > 1 - e) f = (1 - p) / e;
+    else f = 1;
+    f = f * f * (3 - 2 * f);
+    return zCity + (zc - zCity) * f;
+  }
+  function desiredZoom(cur, T) {
+    if (!cur) return null;
     if (cur.kind === 'visit') return 15;
+    if (cur.kind === 'idle') return 14.5;
     if (cur.act) {
-      switch (cur.act.mode) {
-        case 'flight': return 4.5;
-        case 'subway': case 'bus': case 'train': return 12.5;
-        case 'car': case 'moto': case 'cycling': return 13.5;
-        default: return 15;
+      var a = cur.act, km = a.dist || 0;
+      switch (a.mode) {
+        case 'flight': return flightZoom(a, T);
+        case 'train': return km > 60 ? 11.5 : 12.4;
+        case 'subway': return km > 15 ? 11.8 : 12.6;
+        case 'bus': return km > 20 ? 11.7 : 12.8;
+        case 'car': case 'moto': return km > 45 ? 11.8 : (km > 8 ? 12.8 : 13.5);
+        case 'cycling': return 13.6;
+        case 'walking': return 15.0;
+        case 'running': return 14.5;
+        default: return 14.0;
       }
     }
     return 14.5;
   }
-  // 부드러운 자동 추적 카메라: 재생 중 매 프레임 목표(현재 위치)로 지수 보간해 이동한다.
-  // Leaflet 애니메이션을 예약하지 않으므로 일시정지·기간 전환 직후에 카메라가 튀는 일이 없다.
+  var camDriving = false; // 우리가 setView로 움직이는 중인지(사용자 조작과 구분)
+  // 시네마틱 자동 추적 카메라(모든 데이터셋 공통): 재생 중 현재 위치를 부드럽게 따라가며
+  // 이동수단·거리·비행 진행도에 맞춰 줌인·줌아웃한다. Leaflet 애니메이션을 예약하지 않으므로
+  // 일시정지·기간 전환 직후에 카메라가 튀는 일이 없다.
   function smoothCamera(dt) {
-    if (!state.follow) return;
+    if (!state.follow || !state.playing) return;
     var cur = state.cursor;
     if (!cur || cur.lat == null) return;
-    var dayMode = state.period.mode === 'day';
     var size = map.getSize();
-    var pt = map.latLngToContainerPoint([cur.lat, cur.lng]);
-    var out = Math.abs(pt.x - size.x / 2) > size.x * 0.3 || Math.abs(pt.y - size.y / 2) > size.y * 0.3;
-    if (!dayMode && !out) return; // 전체·월별 보기: 화면 밖으로 나갈 때만 따라감
     var c = map.getCenter();
     var z = map.getZoom();
-    var wantZ = dayMode ? desiredZoom(cur) : z;
+    var wantZ = desiredZoom(cur, state.t);
+    if (wantZ == null) wantZ = z;
     var tgtLng = cur.lng;
     while (tgtLng - c.lng > 180) tgtLng -= 360;
     while (tgtLng - c.lng < -180) tgtLng += 360;
-    var kc = 1 - Math.exp(-dt / 170);
-    var kz = 1 - Math.exp(-dt / 300);
+    var kc = 1 - Math.exp(-dt / 240);
+    // 줌아웃은 조금 더 천천히(호흡), 줌인은 조금 더 빠르게 — 끊김 없는 영화적 카메라
+    var tauZ = wantZ < z ? 400 : 320;
+    var kz = 1 - Math.exp(-dt / tauZ);
     var nLat = c.lat + (cur.lat - c.lat) * kc;
     var nLng = c.lng + (tgtLng - c.lng) * kc;
     var nZ = z + (wantZ - z) * kz;
-    if (Math.abs(nZ - wantZ) < 0.03) nZ = wantZ;
+    if (Math.abs(nZ - wantZ) < 0.02) nZ = wantZ;
     // 빠른 비행·순간이동으로 목표가 화면 밖으로 너무 멀어지면 바로 따라잡는다
     var np = map.latLngToContainerPoint([nLat, nLng]);
     if (Math.abs(np.x - size.x / 2) > size.x * 0.48 || Math.abs(np.y - size.y / 2) > size.y * 0.48) { nLat = cur.lat; nLng = tgtLng; }
+    camDriving = true;
     map.setView([nLat, nLng], nZ, { animate: false });
+    camDriving = false;
   }
 
   function updateTimeUI() {
@@ -1035,20 +1121,31 @@
 
   function periodBounds() {
     var d = state.data, dom = state.domain;
-    var minLat = 90, maxLat = -90, minLng = 180, maxLng = -180, any = false;
+    var minLat = 90, maxLat = -90, minLng = 180, maxLng = -180, any = false, refLng = null;
+    // 날짜변경선(±180°)을 넘어 이어붙은 비행 아크도 한 참조 경도 기준으로 펼쳐서 범위에 넣는다
+    function shiftLng(lng) {
+      if (refLng === null) { refLng = lng; return lng; }
+      var dl = lng - refLng;
+      while (dl > 180) dl -= 360;
+      while (dl < -180) dl += 360;
+      return refLng + dl;
+    }
     for (var i = 0; i < d.activities.length; i++) {
       var a = d.activities[i];
       if (a.t1 <= dom.t0 || a.t0 >= dom.t1) continue;
       any = true;
       if (a.minLat < minLat) minLat = a.minLat; if (a.maxLat > maxLat) maxLat = a.maxLat;
-      if (a.minLng < minLng) minLng = a.minLng; if (a.maxLng > maxLng) maxLng = a.maxLng;
+      var al0 = shiftLng(a.minLng), al1 = shiftLng(a.maxLng);
+      if (al0 < minLng) minLng = al0; if (al1 > maxLng) maxLng = al1;
+      if (al1 < minLng) minLng = al1; if (al0 > maxLng) maxLng = al0;
     }
     for (i = 0; i < d.visits.length; i++) {
       var v = d.visits[i];
       if (v.t1 <= dom.t0 || v.t0 >= dom.t1) continue;
       any = true;
       if (v.lat < minLat) minLat = v.lat; if (v.lat > maxLat) maxLat = v.lat;
-      if (v.lng < minLng) minLng = v.lng; if (v.lng > maxLng) maxLng = v.lng;
+      var vl = shiftLng(v.lng);
+      if (vl < minLng) minLng = vl; if (vl > maxLng) maxLng = vl;
     }
     if (!any) return null;
     return { minLat: minLat, maxLat: maxLat, minLng: minLng, maxLng: maxLng };
@@ -1057,11 +1154,13 @@
   function fitPeriod() {
     var b = periodBounds();
     if (!b || !map) return;
+    camDriving = true;
     if (b.maxLat - b.minLat < 0.0008 && b.maxLng - b.minLng < 0.0008) {
       map.setView([b.minLat, b.minLng], 15, { animate: false });
-      return;
+    } else {
+      map.fitBounds([[b.minLat, b.minLng], [b.maxLat, b.maxLng]], { padding: [46, 46], maxZoom: 15, animate: false });
     }
-    map.fitBounds([[b.minLat, b.minLng], [b.maxLat, b.maxLng]], { padding: [46, 46], maxZoom: 15, animate: false });
+    camDriving = false;
   }
 
   function stepDay(dir) {
@@ -1383,9 +1482,9 @@
   // =====================================================================
   function updateBadge() {
     if (state.source === 'demo') {
-      dataBadge.textContent = '데모 데이터 · 가상의 서울·부산·도쿄 여행';
+      dataBadge.textContent = '데모 데이터 · 가상의 세계 일주 여행';
       dataBadge.classList.add('demo');
-      dataBadge.title = '실제 기록이 아닌 가상의 샘플입니다. [내 파일 올리기]로 내 Timeline.json을 올려 보세요.';
+      dataBadge.title = '실제 기록이 아닌 가상의 샘플입니다 (서울→도쿄→방콕→두바이→파리→런던→뉴욕→샌프란시스코→서울). [내 파일 올리기]로 내 Timeline.json을 올려 보세요.';
     } else {
       dataBadge.textContent = state.fileName + ' · ' + (state.fileBytes / 1048576).toFixed(1) + ' MB · ' + Math.round(state.parseMs) + ' ms 분석';
       dataBadge.classList.remove('demo');

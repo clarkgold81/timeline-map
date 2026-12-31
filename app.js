@@ -136,7 +136,10 @@
     cached: false,        // v16: IndexedDB 캐시에 내 타임라인(파싱된 데이터셋)이 저장돼 있음
     restored: false,      // v16: 이번 화면이 IndexedDB 캐시에서 자동 복원된 것인지
     restoreMs: 0,         // v16: 캐시 복원 소요 시간(ms)
-    lastDrawMs: 0
+    lastDrawMs: 0,
+    locText: '',          // v21: 지도 상단 실시간 현재 위치 지명 텍스트
+    locWrites: 0,         // v21: 위치 지명 DOM 쓰기 횟수(스킵 최적화 확인용)
+    locSkips: 0           // v21: 위치 지명 DOM 쓰기 스킵 횟수
   };
 
   // ---------- v12: 집 제외 토글 + 수동 '집으로 숨기기' 저장 ----------
@@ -203,7 +206,7 @@
   // ---------- DOM refs ----------
   var app, dropzone, fileInput, photoInput, photoFolderInput, photoJsonInput, loadProgress, loadBarFill, loadText, photoInfo, uploadNote;
   var dataBadge, statGrid, periodLabel, modeBars, monthBars, topPlaces, topPlacesMode, btnHomeExclude, dayList, dayCount, legend, sidebar;
-  var hudDate, hudTime, hudMode, hudPlace, hudKm, hudMove, timeLabel, scrubber, progLabel, speedHint;
+  var hudDate, hudTime, hudMode, hudPlace, hudKm, hudMove, hudLoc, hudLocText, timeLabel, scrubber, progLabel, speedHint;
   var speedValue, secDown, secUp;
   var btnPlay, btnAll, monthSel, daySel, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos, zoomSel;
 
@@ -909,6 +912,175 @@
     ctx.fillText(text, x, y);
   }
 
+  // =====================================================================
+  // v21: 지도 상단 실시간 현재 위치 지명 — 100% 브라우저 내부 오프라인 판별
+  //  · 외부 역지오코딩 API 호출 없음(개인 GPS 좌표 외부 전송 0건). 내장 지명 테이블과의 거리 계산만 한다.
+  //  · 한국 시/구·자치구 반경 ~12km, 해외 도시 반경 ~60km, 그 밖은 가장 가까운 지명 ~200km까지 폴백.
+  // =====================================================================
+  var PLACE_RADIUS_KR = 12, PLACE_RADIUS_WORLD = 60, PLACE_RADIUS_FALLBACK = 200;
+  var PLACES_KR = [
+    // 서울 25개 자치구
+    ['서울 종로구', 37.5735, 126.9790], ['서울 중구', 37.5636, 126.9976], ['서울 용산구', 37.5300, 126.9700],
+    ['서울 성동구', 37.5550, 127.0400], ['서울 광진구', 37.5384, 127.0822], ['서울 동대문구', 37.5744, 127.0396],
+    ['서울 중랑구', 37.6063, 127.0927], ['서울 성북구', 37.5894, 127.0167], ['서울 강북구', 37.6396, 127.0257],
+    ['서울 도봉구', 37.6688, 127.0471], ['서울 노원구', 37.6542, 127.0568], ['서울 은평구', 37.6176, 126.9227],
+    ['서울 서대문구', 37.5791, 126.9368], ['서울 마포구', 37.5552, 126.9150], ['서울 양천구', 37.5170, 126.8664],
+    ['서울 강서구', 37.5509, 126.8495], ['서울 구로구', 37.4955, 126.8877], ['서울 금천구', 37.4569, 126.8956],
+    ['서울 영등포구', 37.5264, 126.8963], ['서울 동작구', 37.5124, 126.9393], ['서울 관악구', 37.4784, 126.9516],
+    ['서울 서초구', 37.4837, 127.0324], ['서울 강남구', 37.5172, 127.0473], ['서울 송파구', 37.5145, 127.1059],
+    ['서울 강동구', 37.5497, 127.1467],
+    // 인천
+    ['인천공항', 37.4602, 126.4407], ['인천 중구', 37.4738, 126.6217], ['인천 동구', 37.4741, 126.6432],
+    ['인천 미추홀구', 37.4636, 126.6505], ['인천 연수구', 37.4195, 126.6565], ['인천 남동구', 37.4475, 126.7316],
+    ['인천 부평구', 37.5070, 126.7218], ['인천 계양구', 37.5372, 126.7377], ['인천 서구', 37.5454, 126.6760],
+    // 경기 주요 시
+    ['수원', 37.2636, 127.0286], ['성남', 37.4200, 127.1265], ['성남 분당', 37.3595, 127.1052],
+    ['용인', 37.2411, 127.1776], ['용인 수지', 37.3226, 127.0984], ['고양', 37.6584, 126.8320],
+    ['안양', 37.3943, 126.9568], ['부천', 37.5035, 126.7660], ['광명', 37.4786, 126.8644],
+    ['과천', 37.4292, 126.9876], ['안산', 37.3219, 126.8309], ['시흥', 37.3805, 126.8028],
+    ['화성', 37.1995, 126.8313], ['화성 동탄', 37.2005, 127.0725], ['평택', 36.9940, 127.1129],
+    ['남양주', 37.6360, 127.2165], ['의정부', 37.7381, 127.0338], ['하남', 37.5393, 127.2148],
+    ['구리', 37.5943, 127.1296], ['군포', 37.3614, 126.9352], ['의왕', 37.3448, 126.9684],
+    ['오산', 37.1498, 127.0773], ['이천', 37.2720, 127.4350], ['양주', 37.7853, 127.0456],
+    ['파주', 37.7600, 126.7800], ['김포', 37.6153, 126.7156], ['포천', 37.8949, 127.2007],
+    ['여주', 37.2983, 127.6378], ['동두천', 37.9036, 127.0605], ['안성', 37.0080, 127.2797],
+    ['양평', 37.4917, 127.4877], ['가평', 37.8315, 127.5095], ['경기 광주', 37.4294, 127.2550],
+    // 전국 주요 도시
+    ['부산', 35.1796, 129.0756], ['대구', 35.8714, 128.6014], ['대전', 36.3504, 127.3845],
+    ['광주', 35.1595, 126.8526], ['울산', 35.5384, 129.3114], ['세종', 36.4800, 127.2890],
+    ['제주', 33.4996, 126.5312], ['서귀포', 33.2541, 126.5601], ['춘천', 37.8813, 127.7300],
+    ['원주', 37.3422, 127.9202], ['강릉', 37.7519, 128.8761], ['속초', 38.2070, 128.5918],
+    ['양양', 38.0754, 128.6189], ['동해', 37.5247, 129.1143], ['삼척', 37.4495, 129.1649],
+    ['태백', 37.1640, 128.9857], ['청주', 36.6424, 127.4890], ['충주', 36.9910, 127.9259],
+    ['천안', 36.8151, 127.1139], ['아산', 36.7898, 127.0019], ['공주', 36.4465, 127.1189],
+    ['논산', 36.1872, 127.0987], ['서산', 36.7849, 126.4505], ['전주', 35.8242, 127.1480],
+    ['군산', 35.9676, 126.7369], ['익산', 35.9483, 126.9577], ['목포', 34.8118, 126.3922],
+    ['여수', 34.7604, 127.6622], ['순천', 34.9506, 127.4872], ['나주', 35.0160, 126.7108],
+    ['광양', 34.9407, 127.6955], ['포항', 36.0190, 129.3435], ['경주', 35.8562, 129.2247],
+    ['구미', 36.1195, 128.3446], ['안동', 36.5684, 128.7294], ['김천', 36.1398, 128.1136],
+    ['영주', 36.8057, 128.6240], ['창원', 35.2280, 128.6811], ['진주', 35.1800, 128.1076],
+    ['김해', 35.2342, 128.8894], ['양산', 35.3350, 129.0370], ['거제', 34.8806, 128.6211],
+    ['통영', 34.8544, 128.4330], ['사천', 35.0038, 128.0643], ['밀양', 35.5037, 128.7465]
+  ];
+  var PLACES_WORLD = [
+    // 일본·동남아·중화권
+    ['도쿄', 35.6762, 139.6503], ['도쿄', 35.7720, 140.3929], ['요코하마', 35.4437, 139.6380], ['오사카', 34.6937, 135.5023],
+    ['교토', 35.0116, 135.7681], ['고베', 34.6901, 135.1955], ['나고야', 35.1815, 136.9066], ['후쿠오카', 33.5904, 130.4017],
+    ['삿포로', 43.0618, 141.3545], ['오키나와', 26.2124, 127.6809], ['히로시마', 34.3853, 132.4553],
+    ['방콕', 13.7563, 100.5018], ['치앙마이', 18.7883, 98.9853], ['푸켓', 7.8804, 98.3923], ['파타야', 12.9236, 100.8825],
+    ['싱가포르', 1.3521, 103.8198], ['쿠알라룸푸르', 3.1390, 101.6869], ['홍콩', 22.3193, 114.1694], ['마카오', 22.1987, 113.5439],
+    ['타이베이', 25.0330, 121.5654], ['상하이', 31.2304, 121.4737], ['베이징', 39.9042, 116.4074], ['다낭', 16.0544, 108.2022],
+    ['호찌민', 10.8231, 106.6297], ['하노이', 21.0285, 105.8542], ['발리', -8.4095, 115.1889], ['마닐라', 14.5995, 120.9842],
+    ['세부', 10.3157, 123.8854], ['뭄바이', 19.0760, 72.8777], ['뉴델리', 28.6139, 77.2090],
+    // 중동·아프리카
+    ['두바이', 25.2048, 55.2708], ['아부다비', 24.4539, 54.3773], ['도하', 25.2854, 51.5310], ['리야드', 24.7136, 46.6753],
+    ['텔아비브', 32.0853, 34.7818], ['이스탄불', 41.0082, 28.9784], ['카이로', 30.0444, 31.2357],
+    // 유럽
+    ['파리', 48.8566, 2.3522], ['런던', 51.5074, -0.1278], ['맨체스터', 53.4808, -2.2426], ['에든버러', 55.9533, -3.1883],
+    ['로마', 41.9028, 12.4964], ['밀라노', 45.4642, 9.1900], ['베네치아', 45.4408, 12.3155], ['피렌체', 43.7696, 11.2558],
+    ['나폴리', 40.8518, 14.2681], ['바르셀로나', 41.3874, 2.1686], ['마드리드', 40.4168, -3.7038], ['리스본', 38.7223, -9.1393],
+    ['베를린', 52.5200, 13.4050], ['뮌헨', 48.1351, 11.5820], ['프랑크푸르트', 50.1109, 8.6821], ['암스테르담', 52.3676, 4.9041],
+    ['브뤼셀', 50.8503, 4.3517], ['취리히', 47.3769, 8.5417], ['빈', 48.2082, 16.3738], ['프라하', 50.0755, 14.4378],
+    ['부다페스트', 47.4979, 19.0402], ['바르샤바', 52.2297, 21.0122], ['스톡홀름', 59.3293, 18.0686], ['오슬로', 59.9139, 10.7522],
+    ['코펜하겐', 55.6761, 12.5683], ['헬싱키', 60.1699, 24.9384], ['아테네', 37.9838, 23.7275], ['모스크바', 55.7558, 37.6173],
+    // 북미·남미
+    ['뉴욕', 40.7128, -74.0060], ['보스턴', 42.3601, -71.0589], ['워싱턴', 38.9072, -77.0369], ['시카고', 41.8781, -87.6298],
+    ['마이애미', 25.7617, -80.1918], ['라스베이거스', 36.1699, -115.1398], ['로스앤젤레스', 34.0522, -118.2437], ['샌프란시스코', 37.7749, -122.4194],
+    ['시애틀', 47.6062, -122.3321], ['호놀룰루', 21.3069, -157.8583], ['토론토', 43.6532, -79.3832], ['밴쿠버', 49.2827, -123.1207],
+    ['멕시코시티', 19.4326, -99.1332], ['상파울루', -23.5505, -46.6333], ['부에노스아이레스', -34.6037, -58.3816], ['리마', -12.0464, -77.0428],
+    ['산티아고', -33.4489, -70.6693],
+    // 오세아니아·태평양
+    ['시드니', -33.8688, 151.2093], ['멜버른', -37.8136, 144.9631], ['브리즈번', -27.4698, 153.0251], ['퍼스', -31.9505, 115.8605],
+    ['오클랜드', -36.8485, 174.7633], ['괌', 13.4443, 144.7937], ['사이판', 15.1778, 145.7509]
+  ];
+  function placeDistKm(la1, lo1, la2, lo2) {
+    var r = Math.PI / 180, dLa = (la2 - la1) * r, dLo = (lo2 - lo1) * r;
+    var s = Math.sin(dLa / 2), t = Math.sin(dLo / 2);
+    var a = s * s + Math.cos(la1 * r) * Math.cos(la2 * r) * t * t;
+    return 12742 * Math.asin(Math.min(1, Math.sqrt(a)));
+  }
+  function nearestPlaceIn(list, lat, lng) {
+    var best = null, bd = Infinity;
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      var d = placeDistKm(lat, lng, p[1], p[2]);
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best ? { name: best[0], dist: bd } : null;
+  }
+  // 좌표 → 내장 지명(한국 12km → 해외 60km → 그 밖은 가장 가까운 지명 200km 폴백). 없으면 null
+  function placeNameAt(lat, lng) {
+    if (lat == null || lng == null || !isFinite(lat) || !isFinite(lng)) return null;
+    var kr = nearestPlaceIn(PLACES_KR, lat, lng);
+    var wd = nearestPlaceIn(PLACES_WORLD, lat, lng);
+    if (kr && kr.dist <= PLACE_RADIUS_KR) return kr.name;
+    if (wd && wd.dist <= PLACE_RADIUS_WORLD) return wd.name;
+    var pick = (kr && wd) ? (kr.dist <= wd.dist ? kr : wd) : (kr || wd);
+    if (pick && pick.dist <= PLACE_RADIUS_FALLBACK) return pick.name;
+    return null;
+  }
+  // 클러스터의 명시적 이름(집 제외 ON이면 집 이름은 숨김 · 익명 '장소 N'은 제외)
+  function clusterSubName(c) {
+    if (!c || !c.label) return '';
+    if (c.kind === 'place') return '';
+    if (isHomeCluster(c) && state.homeExcluded) return '';
+    return c.label;
+  }
+  // 현재 위치 지명 결정: ① 나라 이동(비행·≥500km)은 '출발지 → 도착지' ② 그 외 가까운 내장 지명(+명시적 장소명 보조)
+  function resolveLocationLabel(lat, lng, move, cluster) {
+    if (move && move.long && move.a && move.a.pts && move.a.pts.length >= 2) {
+      var pts = move.a.pts, p0 = pts[0], p1 = pts[pts.length - 1];
+      var o = placeNameAt(p0[0], p0[1]), dt = placeNameAt(p1[0], p1[1]);
+      if (o && dt) return o + ' → ' + dt;
+      if (o) return o + ' →';
+      if (dt) return '→ ' + dt;
+    }
+    var base = placeNameAt(lat, lng);
+    var sub = clusterSubName(cluster);
+    if (sub && sub !== base) return base ? base + ' · ' + sub : sub;
+    return base || sub || '';
+  }
+  var locLastLat = null, locLastLng = null, locLastMode = '', locLastTextCached = null;
+  function updateLocationHud(cur) {
+    if (!hudLoc || !hudLocText) return;
+    var txt = '', modeKey;
+    if (state.outro) {
+      var dc = state.playDays ? state.playDays.length : 0;
+      txt = dc ? '전체 동선 · ' + dc + '일' : '전체 동선';
+      modeKey = 'outro';
+    } else if (cur && cur.lat != null) {
+      var mv = null;
+      if (cur.kind === 'act' && cur.act && state.moves && state.moves.length) {
+        var ps = playState();
+        if (ps && ps.move && ps.move.a === cur.act && ps.move.long) mv = ps.move; // 나라 이동만 출발→도착
+      }
+      txt = resolveLocationLabel(cur.lat, cur.lng, mv, cur.kind === 'act' ? null : cur.cluster);
+      modeKey = cur.kind + '|' + (cur.act ? 'a' + (cur.act.t0 || 0) : (cur.cluster ? 'c' + cur.cluster.label : ''));
+    } else {
+      modeKey = 'none';
+    }
+    // v21 성능: 직전 계산 좌표와 0.002°(~200m) 미만이고 같은 상태면 계산·DOM 쓰기 모두 스킵
+    if (modeKey === locLastMode && cur && cur.lat != null && locLastLat != null &&
+        Math.abs(cur.lat - locLastLat) < 0.002 && Math.abs(cur.lng - locLastLng) < 0.002) {
+      state.locSkips++;
+      return;
+    }
+    locLastMode = modeKey; locLastLat = cur ? cur.lat : null; locLastLng = cur ? cur.lng : null;
+    state.locText = txt;
+    if (txt === locLastTextCached) { state.locSkips++; return; }
+    locLastTextCached = txt;
+    state.locWrites++;
+    if (txt) {
+      hudLocText.textContent = txt;
+      hudLocText.title = txt;
+      hudLoc.hidden = false;
+    } else {
+      hudLocText.textContent = '';
+      hudLocText.removeAttribute('title');
+      hudLoc.hidden = true;
+    }
+  }
+
   function updateHudCursor(cur) {
     if (cur && cur.kind === 'act' && cur.mode && MODE_MAP[cur.mode]) {
       var md = MODE_MAP[cur.mode];
@@ -1152,6 +1324,7 @@
     }
 
     updateHudCursor(cur);
+    updateLocationHud(cur); // v21: 지도 상단 실시간 현재 위치 지명
     hudKm.textContent = fmtKm(kmNow);
     syncActiveDay();
     var dms = performance.now() - _d0;
@@ -1299,6 +1472,7 @@
     state.playing = true;
     camTargetZ = null;
     lastNow = 0;
+    applyPlayPos(); snapCameraToCursor(); // v21: 재생 시작 시 현재 위치로 즉시 동기화(정지 중 드래그해 둔 화면도 복귀)
     btnPlay.classList.add('playing');
     btnPlay.setAttribute('aria-label', '일시정지');
     if (!rafId) rafId = requestAnimationFrame(tick);
@@ -1310,6 +1484,13 @@
     btnPlay.setAttribute('aria-label', '재생');
     if (trailPts.length) { trailPts.length = 0; scheduleDraw(); }
   }
+  // v21: 일시정지 — 즉시 정중앙으로 동기화하고 그린다(사용자 드래그·아웃트로 취소처럼 stopPlayback만 쓰는 곳과 구분)
+  function pausePlayback() {
+    stopPlayback();
+    snapCameraToCursor();
+    drawCanvas();
+  }
+  function togglePlayback() { if (state.playing) pausePlayback(); else startPlayback(); }
   // ---- v17: 엔딩 아웃트로 — 마지막 이동이 끝나면 3.0초 동안 현재 뷰 → 선택 기간 전체 동선이 한 화면에 들어오는 fit 뷰로 줌아웃 ----
   var OUTRO_MS = 3000;
   function easeInOutCubic(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
@@ -1394,6 +1575,8 @@
     updateTimeUI();
     if (ended) {
       // v17: 완료 즉시 멈추지 않고 3.0초 전체 줌아웃 아웃트로로 마무리
+      // v21: 아웃트로 진입 전 마지막 위치를 정중앙에 즉시 동기화하고, 아웃트로는 그 중심에서 줌아웃한다
+      snapCameraToCursor();
       if (startOutro(now)) {
         drawCanvas();
         rafId = requestAnimationFrame(tick);
@@ -1540,7 +1723,26 @@
   }
   var camDriving = false; // 우리가 setView로 움직이는 중인지(사용자 조작과 구분)
   var camTargetZ = null;  // 히스테리시스가 적용된 줌 목표
-  // 시네마틱 자동 추적 카메라(모든 데이터셋 공통): 재생 중 현재 위치를 항상 화면 정중앙에 고정하고,
+  // v21: 카메라 팬(중심 lat/lng) 부드러운 지수 이징 — alpha = 1 - exp(-dt/tau)
+  //  평소 TAU_PAN_MS=120ms(60fps 프레임당 ~13%, 0.25초에 ~88% 수렴), 나라 이동(비행·≥500km)은 90ms로 더 빠르게.
+  //  커서가 화면 중심에서 뷰포트 최소변의 18%를 넘지 않도록 소프트 클램프(프레임 지연 여유를 둬 17%에서 클램프), 25% 넘는 급점프는 즉시 스냅.
+  var TAU_PAN_MS = 120, TAU_PAN_FLIGHT_MS = 90, PAN_CLAMP_FRAC = 0.17, PAN_SNAP_FRAC = 0.25;
+  // v21: 즉시 정중앙 동기화(재생 시작·일시정지·스크러버 이동·초기화·엔딩 아웃트로 진입)
+  function snapCameraToCursor() {
+    if (!map || !state.data) return false;
+    var cur = computeCursor(state.t, state.domain);
+    if (!cur || cur.lat == null) return false;
+    state.cursor = cur;
+    var c = map.getCenter();
+    var tgtLng = cur.lng;
+    while (tgtLng - c.lng > 180) tgtLng -= 360;
+    while (tgtLng - c.lng < -180) tgtLng += 360;
+    camDriving = true;
+    map.setView([cur.lat, tgtLng], map.getZoom(), { animate: false });
+    camDriving = false;
+    return true;
+  }
+  // 시네마틱 자동 추적 카메라(모든 데이터셋 공통): 재생 중 현재 위치를 부드러운 지수 이징(v21)으로 따라가고,
   // 이동수단·거리·비행 진행도·재생 속도에 맞춰 줌인·줌아웃한다. Leaflet 애니메이션을 예약하지 않으므로
   // 일시정지·기간 전환 직후에 카메라가 튀는 일이 없다.
   function smoothCamera(dt) {
@@ -1571,14 +1773,39 @@
     var nZ = z + dZ;
     if (Math.abs(nZ - tz) < 0.01) nZ = tz;
 
-    // --- 2) 팬: 자동 추적 중에는 현재 위치를 항상 지도 화면 정중앙에 고정 ---
-    // 데드존·커서 앵커·팬 지연(tauPan)/최대 팬 속도 제한 없이 매 프레임 중심 = 현재 위치.
+    // --- 2) 팬: v21 부드러운 지수 이징 추적 — 중심을 현재 위치로 약 90% 느낌으로 따라간다 ---
+    // 매 프레임 중심 = 현재 위치로 하드 스냅하지 않고 alpha=1-exp(-dt/tau)로 이징,
+    // 커서가 중심에서 뷰포트 최소변의 18%를 넘지 않게 소프트 클램프(17%에서 클램프 · 급점프는 25% 초과 시 즉시 스냅).
     // (경도는 현재 중심과 가장 가까운 ±360 사본으로 이어 붙여 날짜변경선에서도 튀지 않게 한다)
     var tgtLng = cur.lng;
     while (tgtLng - c.lng > 180) tgtLng -= 360;
     while (tgtLng - c.lng < -180) tgtLng += 360;
+    var isLongFlight = !!(cur.act && isLongMove(cur.act));
+    var mapSize = map.getSize();
+    var minDim = Math.max(1, Math.min(mapSize.x, mapSize.y));
+    var pCur = map.project([cur.lat, tgtLng], nZ);
+    var pCen = map.project([c.lat, c.lng], nZ);
+    var pdx = pCur.x - pCen.x, pdy = pCur.y - pCen.y;
+    var pDist0 = Math.sqrt(pdx * pdx + pdy * pdy);
+    var tLat, tLng;
+    if (pDist0 > minDim * PAN_SNAP_FRAC) {
+      tLat = cur.lat; tLng = tgtLng; // 급점프(날짜 전환 등)는 즉시 따라붙음
+    } else {
+      var tauPan = isLongFlight ? TAU_PAN_FLIGHT_MS : TAU_PAN_MS;
+      var alphaPan = 1 - Math.exp(-dt / tauPan);
+      tLat = c.lat + (cur.lat - c.lat) * alphaPan;
+      tLng = c.lng + (tgtLng - c.lng) * alphaPan;
+      var pT = map.project([tLat, tLng], nZ);
+      var ox = pCur.x - pT.x, oy = pCur.y - pT.y;
+      var offD = Math.sqrt(ox * ox + oy * oy);
+      if (offD > minDim * PAN_CLAMP_FRAC) { // 소프트 클램프: 커서가 화면 중심에서 18% 이상 벗어나지 않게(17%에서 클램프)
+        var kk = (minDim * PAN_CLAMP_FRAC) / offD;
+        var cl = map.unproject(L.point(pCur.x - ox * kk, pCur.y - oy * kk), nZ);
+        tLat = cl.lat; tLng = cl.lng;
+      }
+    }
     camDriving = true;
-    map.setView([cur.lat, tgtLng], nZ, { animate: false });
+    map.setView([tLat, tLng], nZ, { animate: false });
     camDriving = false;
   }
 
@@ -1934,6 +2161,7 @@
     }
     seekToTime(Math.max(dom.t0, Math.min(dom.t1, target)));
     trailPts.length = 0;
+    snapCameraToCursor(); // v21: 이전/다음 기록 날짜 이동 시 해당 위치로 즉시 동기화
     updateTimeUI();
     scheduleDraw();
   }
@@ -3120,12 +3348,13 @@
     if (btnHomeExclude) btnHomeExclude.addEventListener('click', function () { setHomeExcluded(!state.homeExcluded); });
 
     // ----- transport -----
-    btnPlay.addEventListener('click', function () { if (state.playing) stopPlayback(); else startPlayback(); });
+    btnPlay.addEventListener('click', function () { togglePlayback(); });
     $('btnPrev').addEventListener('click', function () { stepDay(-1); });
     $('btnNext').addEventListener('click', function () { stepDay(1); });
     $('btnReset').addEventListener('click', function () {
       stopPlayback();
       resetToStart();
+      snapCameraToCursor(); // v21: 초기화 시 첫 위치로 즉시 동기화
       updateTimeUI(); scheduleDraw();
     });
 
@@ -3170,6 +3399,7 @@
       state.playPos = day.start + day.dur * df;
       applyPlayPos();
       trailPts.length = 0;
+      snapCameraToCursor(); // v21: 스크러버 수동 이동 시 해당 시점 위치로 즉시 동기화
       updateTimeUI(); scheduleDraw();
     });
 
@@ -3177,7 +3407,7 @@
     document.addEventListener('keydown', function (e) {
       var tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
-      if (e.code === 'Space') { e.preventDefault(); if (state.playing) stopPlayback(); else startPlayback(); }
+      if (e.code === 'Space') { e.preventDefault(); togglePlayback(); }
     });
 
     // ----- drag & drop (window) -----
@@ -3255,6 +3485,9 @@
       cached: !!state.cached, restored: !!state.restored, restoreMs: state.restoreMs || 0,
       cachedPhotoCount: state.photos.filter(function (p) { return !!p.cached; }).length,
       lastDrawMs: state.lastDrawMs || 0, avgDrawMs: state.drawMsN ? Math.round(state.drawMsSum / state.drawMsN * 100) / 100 : 0, drawMsN: state.drawMsN || 0,
+      locText: state.locText || '', locWrites: state.locWrites || 0, locSkips: state.locSkips || 0,
+      hudLoc: hudLocText ? hudLocText.textContent : '', hudLocHidden: hudLoc ? hudLoc.hidden : null,
+      panEase: { tauMs: TAU_PAN_MS, tauFlightMs: TAU_PAN_FLIGHT_MS, clampFrac: PAN_CLAMP_FRAC, snapFrac: PAN_SNAP_FRAC },
       canvas: canvas ? [canvas.width, canvas.height] : null
     };
   }
@@ -3270,13 +3503,16 @@
     state: state,
     setPeriod: setPeriod,
     play: startPlayback,
-    pause: stopPlayback,
     setMoveSec: setMoveSec,
     stepMoveSec: stepMoveSec,
     setDaySec: setDaySec,
     stepDaySec: stepDaySec,
     cancelOutro: function () { if (state.outro) stopPlayback(); },
-    setTime: function (t) { seekToTime(t); updateTimeUI(); drawCanvas(); },
+    pause: pausePlayback,
+    setTime: function (t) { seekToTime(t); snapCameraToCursor(); updateTimeUI(); drawCanvas(); },
+    resolveLocationLabel: function (lat, lng, move, cluster) { return resolveLocationLabel(lat, lng, move || null, cluster || null); },
+    placeNameAt: placeNameAt,
+    placeInfo: function () { return { kr: PLACES_KR.length, world: PLACES_WORLD.length, total: PLACES_KR.length + PLACES_WORLD.length }; },
     setZoomMult: applyZoomMult,
     setHomeExcluded: setHomeExcluded,
     homeInfo: function () {
@@ -3344,6 +3580,7 @@
     topPlacesMode = $('topPlacesMode'); btnHomeExclude = $('btnHomeExclude');
     legend = $('legend'); sidebar = $('sidebar');
     hudDate = $('hudDate'); hudTime = $('hudTime'); hudMode = $('hudMode'); hudPlace = $('hudPlace'); hudKm = $('hudKm'); hudMove = $('hudMove');
+    hudLoc = $('hudLoc'); hudLocText = $('hudLocText');
     timeLabel = $('timeLabel'); scrubber = $('scrubber'); progLabel = $('progLabel'); speedHint = $('speedHint');
     btnPlay = $('btnPlay'); btnAll = $('btnAll'); monthSel = $('monthSel'); daySel = $('daySel');
     btnSidebar = $('btnSidebar'); backdrop = $('backdrop');

@@ -284,6 +284,11 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   max-width:calc(100% - 24px);min-width:0;
 }
 .hud-top{font-size:12px;color:var(--dim);font-weight:600;white-space:nowrap}
+/* v21: 지도 상단 실시간 현재 위치 지명 — 한 줄, 넘치면 말줄임, 폭 제한으로 지도 가림 최소화 */
+.hud-loc{display:flex;align-items:center;gap:4px;margin-top:1px;min-width:0;max-width:min(250px,calc(50vw - 40px));white-space:nowrap;overflow:hidden}
+.hud-loc[hidden]{display:none}
+.hud-loc-pin{flex:0 0 auto;font-size:11.5px;line-height:1.3}
+.hud-loc-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:800;letter-spacing:-.15px;line-height:1.3;color:#cfe4ff}
 .hud-mid{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:1px}
 .hud-time{font-size:25px;font-weight:800;letter-spacing:-.4px;line-height:1.15;font-variant-numeric:tabular-nums}
 .mode-chip{
@@ -470,6 +475,8 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   .leaflet-control-scale{display:none}
   .leaflet-control-attribution{font-size:9px!important;max-width:calc(100vw - 56px);white-space:normal;line-height:1.35}
   .hud{left:10px;top:10px;padding:7px 11px}
+  .hud-loc{max-width:calc(50vw - 34px)}
+  .hud-loc-text{font-size:12.5px}
   .hud-time{font-size:22px}
   .map-style{right:10px;top:10px}
   .toast{bottom:176px}
@@ -513,6 +520,8 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   .ctrl-group{gap:4px}
   .ctrl-row{gap:5px}
   .hud{padding:6px 9px}
+  .hud-loc{max-width:calc(50vw - 30px)}
+  .hud-loc-text{font-size:12px}
   .hud-time{font-size:20px}
   .hud-km b{font-size:13.5px}
 }

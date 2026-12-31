@@ -1,0 +1,1817 @@
+/* app.js — Timeline Map
+ *
+ * Google 지도 타임라인 내보내기(Timeline.json)를 "브라우저 안에서만" 읽어
+ * 1년의 이동을 지도 위에 재생·분석하는 독립 정적 웹 앱.
+ *  - 파일은 서버로 전송하지 않는다 (네트워크 요청: 지도 타일뿐)
+ *  - rawSignals는 건너뛰고 semanticSegments(timelinePath · activity · visit)만 파싱
+ *  - 지도: Leaflet + CartoDB Dark Matter 타일(실패 시 OpenStreetMap 기본 타일로 자동 전환)
+ *  - 그리기: 지도 위 Canvas 오버레이(Path2D 배치)로 수만 점도 가볍게
+ */
+(function () {
+  'use strict';
+
+  var DAY = 86400000, HOUR = 3600000, TAU = Math.PI * 2;
+  var WD = ['일', '월', '화', '수', '목', '금', '토'];
+  var FONT = "'Pretendard','Apple SD Gothic Neo','Noto Sans KR',system-ui,-apple-system,sans-serif";
+
+  var MODES = [
+    { id: 'walking', label: '도보', color: '#6EE7A0', types: ['WALKING', 'ON_FOOT'] },
+    { id: 'running', label: '러닝', color: '#FF9F43', types: ['RUNNING', 'HIKING', 'JOGGING'] },
+    { id: 'subway', label: '지하철', color: '#4FA3FF', types: ['IN_SUBWAY', 'IN_TRAM'] },
+    { id: 'bus', label: '버스', color: '#FFD166', types: ['IN_BUS'] },
+    { id: 'car', label: '차량', color: '#C792EA', types: ['IN_PASSENGER_VEHICLE', 'DRIVING'] },
+    { id: 'train', label: '기차', color: '#A78BFA', types: ['IN_TRAIN', 'IN_RAIL_VEHICLE'] },
+    { id: 'cycling', label: '자전거', color: '#4DD0E1', types: ['CYCLING', 'IN_BICYCLE'] },
+    { id: 'moto', label: '오토바이', color: '#F472B6', types: ['MOTORCYCLING'] },
+    { id: 'flight', label: '비행', color: '#FF7A59', types: ['FLYING', 'IN_FLIGHT'] },
+    { id: 'other', label: '기타', color: '#94A3B8', types: [] }
+  ];
+  var MODE_MAP = {}, TYPE2MODE = {};
+  MODES.forEach(function (m) {
+    MODE_MAP[m.id] = m;
+    m.types.forEach(function (t) { TYPE2MODE[t] = m.id; });
+  });
+  function modeOf(type) { return TYPE2MODE[type] || 'other'; }
+
+  // ---------- tiny helpers ----------
+  function $(id) { return document.getElementById(id); }
+  function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+  function fmtDayKey(ms) { var d = new Date(ms); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function midnightOf(ms) { var d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
+  function dayStartFromKey(key) { var p = key.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]).getTime(); }
+  function monthRange(key) { var p = key.split('-'); return [new Date(+p[0], +p[1] - 1, 1).getTime(), new Date(+p[0], +p[1], 1).getTime()]; }
+  function nextFrame() { return new Promise(function (r) { requestAnimationFrame(function () { r(); }); }); }
+
+  function hav(lat1, lng1, lat2, lng2) {
+    var R = 6371000, rad = Math.PI / 180;
+    var p1 = lat1 * rad, p2 = lat2 * rad;
+    var dp = p2 - p1, dl = (lng2 - lng1) * rad;
+    var x = Math.sin(dp / 2) * Math.sin(dp / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(x)));
+  }
+  function fmtKm(km) {
+    if (!isFinite(km) || km <= 0) return '0';
+    if (km >= 1000) return Math.round(km).toLocaleString('en-US');
+    if (km >= 100) return km.toFixed(0);
+    if (km >= 10) return km.toFixed(1);
+    return km.toFixed(2);
+  }
+  function fmtKmShort(km) {
+    if (!isFinite(km) || km <= 0) return '0';
+    if (km >= 1000) return (km / 1000).toFixed(1) + 'k';
+    if (km >= 100) return String(Math.round(km));
+    return km.toFixed(1);
+  }
+  function fmtDur(ms) {
+    var m = Math.round(ms / 60000);
+    if (m < 60) return m + '분';
+    var h = Math.floor(m / 60), mm = m % 60;
+    if (h >= 24) { var d = Math.floor(h / 24); return d + '일 ' + (h % 24) + '시간'; }
+    return h + '시간' + (mm ? ' ' + mm + '분' : '');
+  }
+  function fmtDateShort(ms) { var d = new Date(ms); return (d.getMonth() + 1) + '월 ' + d.getDate() + '일'; }
+  function fmtDateFull(ms) { var d = new Date(ms); return d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 (' + WD[d.getDay()] + ')'; }
+  function fmtDateTime(ms) { var d = new Date(ms); return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+  function fmtFullDateTime(ms) { var d = new Date(ms); return d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 (' + WD[d.getDay()] + ') ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); }
+
+  var HEXA = {};
+  function hexA(hex, a) {
+    var key = hex + a;
+    if (HEXA[key]) return HEXA[key];
+    var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+    return (HEXA[key] = 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')');
+  }
+  function parseLL(s) {
+    if (!s || typeof s !== 'string') return null;
+    var i = s.indexOf(',');
+    if (i < 0) return null;
+    var la = parseFloat(s), ln = parseFloat(s.slice(i + 1));
+    if (!isFinite(la) || !isFinite(ln) || Math.abs(la) > 90 || Math.abs(ln) > 180) return null;
+    return [la, ln];
+  }
+  function upperBound(arr, v) { var lo = 0, hi = arr.length; while (lo < hi) { var mid = (lo + hi) >> 1; if (arr[mid] <= v) lo = mid + 1; else hi = mid; } return lo; }
+  function lowerBound(arr, v) { var lo = 0, hi = arr.length; while (lo < hi) { var mid = (lo + hi) >> 1; if (arr[mid] < v) lo = mid + 1; else hi = mid; } return lo; }
+
+  // ---------- state ----------
+  var state = {
+    data: null,
+    source: 'demo',
+    fileName: '',
+    fileBytes: 0,
+    parseMs: 0,
+    period: { mode: 'all', month: '', day: '' },
+    domain: { t0: 0, t1: 1 },
+    t: 0,
+    playing: false,
+    speed: 1,
+    follow: true,
+    hidden: {},
+    highlight: null,
+    cursor: null,
+    kmNow: 0,
+    photos: [],
+    showPhotos: true,
+    drawCount: 0,
+    activeDay: ''
+  };
+
+  // ---------- DOM refs ----------
+  var app, dropzone, fileInput, photoInput, loadProgress, loadBarFill, loadText, photoInfo;
+  var dataBadge, statGrid, periodLabel, modeBars, monthBars, topPlaces, dayList, dayCount, legend, sidebar;
+  var hudDate, hudTime, hudMode, hudPlace, hudKm, timeLabel, scrubber, progLabel, speedHint;
+  var btnPlay, btnAll, monthSel, daySel, btnFollow, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos;
+
+  // ---------- map globals ----------
+  var map = null, canvas = null, cctx = null, canvasW = 0, canvasH = 0, canvasDpr = 0;
+  var tileLayer = null, tileStyle = 'dark', tileErr = 0, tileOk = 0;
+  var photoLayer = null;
+  var drawRaf = 0, rafId = 0, lastNow = 0;
+  var noticeTimer = 0, toastTimer = 0;
+
+  // =====================================================================
+  // Parsing
+  // =====================================================================
+
+  // 큰 문자열에서 "key": [ ... ] (또는 { ... }) 블록만 잘라낸다 — rawSignals는 아예 읽지 않는다
+  function extractBlock(text, key) {
+    var k = text.indexOf('"' + key + '"');
+    if (k < 0) return null;
+    var i = k + key.length + 2, n = text.length;
+    while (i < n) {
+      var c0 = text.charCodeAt(i);
+      if (c0 === 32 || c0 === 9 || c0 === 10 || c0 === 13 || c0 === 58) { i++; continue; }
+      break;
+    }
+    var open = text.charAt(i);
+    if (open !== '[' && open !== '{') return null;
+    var close = open === '[' ? ']' : '}';
+    var openCode = open.charCodeAt(0), closeCode = close.charCodeAt(0);
+    var start = i, depth = 0, inStr = false, esc = false;
+    for (; i < n; i++) {
+      var c = text.charCodeAt(i);
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === 92) esc = true;
+        else if (c === 34) inStr = false;
+      } else if (c === 34) {
+        inStr = true;
+      } else if (c === openCode) {
+        depth++;
+      } else if (c === closeCode) {
+        depth--;
+        if (depth === 0) return text.slice(start, i + 1);
+      }
+    }
+    return null;
+  }
+
+  function extractFrequent(profileObj) {
+    var out = [];
+    if (!profileObj || !profileObj.frequentPlaces) return out;
+    var fp = profileObj.frequentPlaces;
+    for (var i = 0; i < fp.length; i++) {
+      var f = fp[i];
+      if (!f || (f.label !== 'HOME' && f.label !== 'WORK')) continue;
+      var ll = parseLL(f.placeLocation);
+      if (!ll) continue;
+      out.push({ label: f.label, lat: ll[0], lng: ll[1], placeId: f.placeId || '' });
+    }
+    return out;
+  }
+
+  function parseTimelineText(text) {
+    var segText = null, profileObj = null;
+    var head = text.slice(0, 64).replace(/^\s+/, '');
+    if (head.charAt(0) === '{') segText = extractBlock(text, 'semanticSegments');
+    var profText = text.indexOf('"userLocationProfile"') >= 0 ? extractBlock(text, 'userLocationProfile') : null;
+    if (profText) { try { profileObj = JSON.parse(profText); } catch (e) { profileObj = null; } }
+    if (segText) {
+      var segs = JSON.parse(segText);
+      if (!Array.isArray(segs)) throw new Error('semanticSegments 형식이 아니에요');
+      return { segments: segs, frequent: extractFrequent(profileObj) };
+    }
+    // 형식이 다르면 전체 JSON.parse로 안전하게
+    var full = JSON.parse(text);
+    var s2 = Array.isArray(full) ? full : (full && full.semanticSegments);
+    if (!Array.isArray(s2)) throw new Error('semanticSegments를 찾지 못했어요');
+    var prof2 = full && full.userLocationProfile ? full.userLocationProfile : profileObj;
+    return { segments: s2, frequent: extractFrequent(prof2) };
+  }
+
+  function buildDataset(parsed, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var segs = parsed.segments || [];
+      var total = segs.length;
+      var rawActs = [], rawVisits = [], rawPaths = [];
+      var i = 0, CHUNK = 500;
+      function step() {
+        var end = Math.min(total, i + CHUNK);
+        for (; i < end; i++) {
+          var s = segs[i];
+          if (!s || typeof s !== 'object') continue;
+          var st = Date.parse(s.startTime), en = Date.parse(s.endTime);
+          if (!isFinite(st)) continue;
+          if (!isFinite(en) || en < st) en = st;
+          if (s.activity) {
+            var ac = s.activity;
+            var tc = ac.topCandidate || {};
+            var a = parseLL(ac.start && ac.start.latLng), b = parseLL(ac.end && ac.end.latLng);
+            if (!a && !b) continue;
+            if (!a) a = b; if (!b) b = a;
+            rawActs.push({
+              type: tc.type || 'UNKNOWN', mode: modeOf(tc.type || 'UNKNOWN'),
+              t0: st, t1: en, dist: +ac.distanceMeters > 0 ? +ac.distanceMeters : 0,
+              a: a, b: b
+            });
+          } else if (s.visit) {
+            var vc = (s.visit && s.visit.topCandidate) || {};
+            var vl = parseLL(vc.placeLocation && vc.placeLocation.latLng);
+            if (!vl) continue;
+            rawVisits.push({
+              t0: st, t1: en, lat: vl[0], lng: vl[1],
+              sem: vc.semanticType || 'UNKNOWN', name: typeof vc.name === 'string' ? vc.name.trim() : '',
+              pid: vc.placeId || ''
+            });
+          } else if (s.timelinePath && s.timelinePath.length) {
+            var arr = s.timelinePath, pts = [];
+            for (var j = 0; j < arr.length; j++) {
+              var it = arr[j];
+              var ll = parseLL(it && it.point);
+              if (!ll) continue;
+              var tt = Date.parse(it.time);
+              if (!isFinite(tt)) continue;
+              pts.push({ t: tt, lat: ll[0], lng: ll[1] });
+            }
+            if (pts.length) {
+              pts.sort(function (p, q) { return p.t - q.t; });
+              rawPaths.push({ t0: Math.min(st, pts[0].t), t1: Math.max(en, pts[pts.length - 1].t), pts: pts });
+            }
+          }
+        }
+        if (onProgress) onProgress(total ? i / total : 1, i, total);
+        if (i < total) { setTimeout(step, 0); return; }
+        try {
+          resolve(finalize({ acts: rawActs, visits: rawVisits, paths: rawPaths }, parsed.frequent || []));
+        } catch (e) { reject(e); }
+      }
+      step();
+    });
+  }
+
+  function buildArc(a, b, t0, t1, n) {
+    var rad = Math.PI / 180;
+    function xyz(p) { var la = p[0] * rad, lo = p[1] * rad, c = Math.cos(la); return [c * Math.cos(lo), c * Math.sin(lo), Math.sin(la)]; }
+    var A = xyz(a), B = xyz(b);
+    var dot = Math.max(-1, Math.min(1, A[0] * B[0] + A[1] * B[1] + A[2] * B[2]));
+    var om = Math.acos(dot), so = Math.sin(om) || 1e-9;
+    var out = [];
+    for (var i = 0; i <= n; i++) {
+      var f = i / n, ka = Math.sin((1 - f) * om) / so, kb = Math.sin(f * om) / so;
+      var x = ka * A[0] + kb * B[0], y = ka * A[1] + kb * B[1], z = ka * A[2] + kb * B[2];
+      var lat = Math.atan2(z, Math.sqrt(x * x + y * y)) / rad, lng = Math.atan2(y, x) / rad;
+      out.push([lat, lng, t0 + (t1 - t0) * f]);
+    }
+    return out;
+  }
+
+  function finalize(raw, frequent) {
+    var i, k;
+    // ----- 경로 점(시간순) -----
+    var pathPts = [];
+    for (i = 0; i < raw.paths.length; i++) {
+      var rp = raw.paths[i].pts;
+      for (k = 0; k < rp.length; k++) pathPts.push(rp[k]);
+    }
+    pathPts.sort(function (a, b) { return a.t - b.t; });
+    var ptimes = new Float64Array(pathPts.length);
+    for (i = 0; i < pathPts.length; i++) ptimes[i] = pathPts[i].t;
+
+    // ----- 방문 클러스터 (100m 근접 묶기) -----
+    var visR = raw.visits;
+    visR.sort(function (a, b) { return a.t0 - b.t0; });
+    var clusters = [];
+    for (i = 0; i < visR.length; i++) {
+      var v = visR[i];
+      var best = null, bestD = 101;
+      for (k = 0; k < clusters.length; k++) {
+        var c = clusters[k];
+        if (Math.abs(c.lat - v.lat) > 0.003 || Math.abs(c.lng - v.lng) > 0.004) continue;
+        var dd = hav(c.lat, c.lng, v.lat, v.lng);
+        if (dd <= 100 && dd < bestD) { best = c; bestD = dd; }
+      }
+      if (!best) {
+        best = {
+          id: clusters.length, lat: v.lat, lng: v.lng, sumLat: 0, sumLng: 0, count: 0, totalMs: 0,
+          firstT: v.t0, lastT: v.t1, visits: [], sem: {}, names: {}, label: '', kind: 'place', rank: 0
+        };
+        clusters.push(best);
+      }
+      best.count++;
+      best.sumLat += v.lat; best.sumLng += v.lng;
+      best.lat = best.sumLat / best.count; best.lng = best.sumLng / best.count;
+      best.totalMs += Math.max(0, Math.min(v.t1 - v.t0, 16 * HOUR));
+      if (v.t0 < best.firstT) best.firstT = v.t0;
+      if (v.t1 > best.lastT) best.lastT = v.t1;
+      best.sem[v.sem] = (best.sem[v.sem] || 0) + 1;
+      if (v.name) best.names[v.name] = (best.names[v.name] || 0) + 1;
+      v.cluster = best;
+      best.visits.push(v);
+    }
+    function pickTop(obj) {
+      var bk = null, bv = -1;
+      for (var key in obj) if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] > bv) { bv = obj[key]; bk = key; }
+      return bk;
+    }
+    // 1) userLocationProfile의 HOME/WORK 라벨
+    for (i = 0; i < frequent.length; i++) {
+      var fp = frequent[i], target = null, bd = 121;
+      for (k = 0; k < clusters.length; k++) {
+        var c2 = clusters[k], d2 = hav(c2.lat, c2.lng, fp.lat, fp.lng);
+        if (d2 <= 120 && d2 < bd) { target = c2; bd = d2; }
+      }
+      if (target) {
+        if (fp.label === 'HOME') {
+          if (target.kind === 'work') { target.label = '집·직장'; target.kind = 'homework'; } else { target.label = '집'; target.kind = 'home'; }
+        } else if (fp.label === 'WORK') {
+          if (target.kind === 'home') { target.label = '집·직장'; target.kind = 'homework'; } else { target.label = '직장'; target.kind = 'work'; }
+        }
+      }
+    }
+    clusters.sort(function (a, b) { return b.count - a.count || b.totalMs - a.totalMs; });
+    var anon = 0;
+    for (i = 0; i < clusters.length; i++) {
+      var c3 = clusters[i];
+      c3.rank = i + 1;
+      if (!c3.label) {
+        var nm = pickTop(c3.names);
+        if (nm) { c3.label = nm; c3.kind = 'named'; }
+        else {
+          var semTop = pickTop(c3.sem);
+          if (semTop === 'INFERRED_HOME') { c3.label = '집 (추정)'; c3.kind = 'home'; }
+          else if (semTop === 'INFERRED_WORK') { c3.label = '직장 (추정)'; c3.kind = 'work'; }
+          else { anon++; c3.label = '장소 ' + anon; c3.kind = 'place'; }
+        }
+      }
+      c3.visits.sort(function (a, b) { return a.t0 - b.t0; });
+      c3.lat = Math.round(c3.lat * 1e6) / 1e6;
+      c3.lng = Math.round(c3.lng * 1e6) / 1e6;
+    }
+
+    // ----- 이동(activity) + 실제 경로(timelinePath) 합치기 -----
+    var acts = [];
+    function pushAct(mode, type, t0, t1, dist, aPt, bPt, pts) {
+      var minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
+      for (var q = 0; q < pts.length; q++) {
+        var la = pts[q][0], ln = pts[q][1];
+        if (la < minLat) minLat = la; if (la > maxLat) maxLat = la;
+        if (ln < minLng) minLng = ln; if (ln > maxLng) maxLng = ln;
+      }
+      acts.push({ i: acts.length, mode: mode, type: type, t0: t0, t1: t1, dist: dist, pts: pts, minLat: minLat, maxLat: maxLat, minLng: minLng, maxLng: maxLng });
+    }
+    for (i = 0; i < raw.acts.length; i++) {
+      var a = raw.acts[i];
+      var pts;
+      if (a.mode === 'flight') {
+        pts = buildArc(a.a, a.b, a.t0, a.t1, 28);
+        if (!(a.dist > 0)) a.dist = hav(a.a[0], a.a[1], a.b[0], a.b[1]);
+      } else if (a.t1 <= a.t0 || ptimes.length === 0) {
+        pts = [[a.a[0], a.a[1], a.t0], [a.b[0], a.b[1], a.t1]];
+        if (!(a.dist > 0)) a.dist = hav(a.a[0], a.a[1], a.b[0], a.b[1]);
+      } else {
+        var lo = upperBound(ptimes, a.t0);
+        var hi = lowerBound(ptimes, a.t1);
+        var cnt = hi - lo;
+        pts = [[a.a[0], a.a[1], a.t0]];
+        if (cnt > 0) {
+          var stepK = cnt > 64 ? Math.ceil(cnt / 64) : 1;
+          for (var q = lo; q < hi; q += stepK) pts.push([pathPts[q].lat, pathPts[q].lng, pathPts[q].t]);
+        }
+        pts.push([a.b[0], a.b[1], a.t1]);
+        if (!(a.dist > 0)) a.dist = hav(a.a[0], a.a[1], a.b[0], a.b[1]);
+      }
+      pushAct(a.mode, a.type, a.t0, a.t1, a.dist / 1000, a.a, a.b, pts);
+    }
+    // activity가 전혀 없는 (경로만 있는) 내보내기라면 timelinePath를 '기타' 경로로 살린다
+    if (!acts.length && raw.paths.length) {
+      for (i = 0; i < raw.paths.length; i++) {
+        var P0 = raw.paths[i];
+        if (!P0.pts.length) continue;
+        var pts3 = [], dist3 = 0;
+        for (k = 0; k < P0.pts.length; k++) {
+          if (k > 0) dist3 += hav(P0.pts[k - 1].lat, P0.pts[k - 1].lng, P0.pts[k].lat, P0.pts[k].lng);
+          pts3.push([P0.pts[k].lat, P0.pts[k].lng, P0.pts[k].t]);
+        }
+        pushAct('other', 'PATH', P0.t0, P0.t1, dist3 / 1000, P0.pts[0], P0.pts[P0.pts.length - 1], pts3);
+      }
+    }
+    acts.sort(function (a, b) { return a.t0 - b.t0; });
+
+    // ----- 일자 · 월별 집계 -----
+    var dayMap = {};
+    function addDay(tMs) {
+      var key = fmtDayKey(tMs);
+      var dObj = dayMap[key];
+      if (!dObj) dObj = dayMap[key] = { key: key, dateMs: midnightOf(tMs), km: 0, acts: 0, visits: 0, t0: Infinity, t1: -Infinity, clusterIds: {}, clusterCount: 0 };
+      return dObj;
+    }
+    for (i = 0; i < acts.length; i++) {
+      var A = acts[i], dA = addDay(A.t0);
+      dA.km += A.dist; dA.acts++;
+      if (A.t0 < dA.t0) dA.t0 = A.t0; if (A.t1 > dA.t1) dA.t1 = A.t1;
+    }
+    for (i = 0; i < visR.length; i++) {
+      var V = visR[i], dV = addDay(V.t0);
+      dV.visits++;
+      if (V.t0 < dV.t0) dV.t0 = V.t0; if (V.t1 > dV.t1) dV.t1 = V.t1;
+      if (!dV.clusterIds[V.cluster.id]) { dV.clusterIds[V.cluster.id] = 1; dV.clusterCount++; }
+    }
+    var days = Object.keys(dayMap).sort().map(function (key) { return dayMap[key]; });
+    var monthMap = {};
+    days.forEach(function (dd) {
+      var mk = dd.key.slice(0, 7);
+      var mm = monthMap[mk] || (monthMap[mk] = { key: mk, km: 0, acts: 0, visits: 0, dayCount: 0 });
+      mm.km += dd.km; mm.acts += dd.acts; mm.visits += dd.visits; mm.dayCount++;
+    });
+    var months = Object.keys(monthMap).sort().map(function (key) { return monthMap[key]; });
+
+    var totalKm = 0, modeStats = {}, t0 = Infinity, t1 = -Infinity;
+    for (i = 0; i < acts.length; i++) {
+      var A2 = acts[i];
+      totalKm += A2.dist;
+      var ms = modeStats[A2.mode] || (modeStats[A2.mode] = { count: 0, km: 0 });
+      ms.count++; ms.km += A2.dist;
+      if (A2.t0 < t0) t0 = A2.t0; if (A2.t1 > t1) t1 = A2.t1;
+    }
+    for (i = 0; i < visR.length; i++) {
+      if (visR[i].t0 < t0) t0 = visR[i].t0; if (visR[i].t1 > t1) t1 = visR[i].t1;
+    }
+    if (!isFinite(t0) || t1 <= t0) throw new Error('읽을 수 있는 위치 기록이 없어요');
+
+    return {
+      activities: acts, visits: visR, clusters: clusters, topClusters: clusters.slice(0, 10),
+      days: days, dayMap: dayMap, months: months, monthMap: monthMap,
+      totalKm: totalKm, modeStats: modeStats, t0: t0, t1: t1, clusterCount: clusters.length
+    };
+  }
+
+  // =====================================================================
+  // Map setup
+  // =====================================================================
+  // 무료·API 키 없음 타일. (CARTO Dark Matter는 2025년부터 API 키가 없으면 'API KEY REQUIRED' 워터마크 타일을 돌려줘서 사용할 수 없다)
+  var ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+  var TILE_DEFS = {
+    dark: {
+      base: ESRI + 'Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+      baseOpts: { maxNativeZoom: 16 },
+      extra: [{ url: ESRI + 'Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', opts: { maxNativeZoom: 16, zIndex: 3 } }],
+      attribution: 'Tiles &copy; <a href="https://www.esri.com/" target="_blank" rel="noopener">Esri</a> — Esri, HERE, Garmin, &copy; OpenStreetMap contributors'
+    },
+    osm: {
+      base: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      baseOpts: { subdomains: 'abc', maxNativeZoom: 19 },
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
+    },
+    street: {
+      base: ESRI + 'World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      baseOpts: { maxNativeZoom: 18 },
+      attribution: 'Tiles &copy; <a href="https://www.esri.com/" target="_blank" rel="noopener">Esri</a> — Esri, HERE, Garmin, &copy; OpenStreetMap contributors'
+    }
+  };
+
+  function syncTileButtons() {
+    var bs = document.querySelectorAll('.map-style button');
+    for (var i = 0; i < bs.length; i++) {
+      var t = bs[i].getAttribute('data-tile');
+      var on = (t === 'dark' && tileStyle === 'dark') || (t === 'osm' && (tileStyle === 'osm' || tileStyle === 'street'));
+      bs[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+
+  var tileBusy = false, tileExtra = [];
+  function clearTiles() {
+    if (tileLayer) { try { map.removeLayer(tileLayer); } catch (e) {} tileLayer = null; }
+    for (var i = 0; i < tileExtra.length; i++) { try { map.removeLayer(tileExtra[i]); } catch (e) {} }
+    tileExtra = [];
+  }
+
+  function onTileError(kind) {
+    tileErr++;
+    if (tileBusy || tileErr < 3 || tileOk > 0) return;
+    if (kind === 'dark') {
+      tileBusy = true;
+      setTileStyle('osm');
+      tileBusy = false;
+      showNotice('다크 지도 타일을 불러오지 못해 OpenStreetMap 기본 지도로 전환했어요.');
+    } else if (kind === 'osm') {
+      tileBusy = true;
+      setTileStyle('street');
+      tileBusy = false;
+      showNotice('OpenStreetMap 타일을 불러오지 못해 Esri 기본 지도로 전환했어요.');
+    }
+  }
+
+  function setTileStyle(kind) {
+    if (!map) return;
+    if (!TILE_DEFS[kind]) kind = 'osm';
+    clearTiles();
+    var def = TILE_DEFS[kind];
+    tileStyle = kind;
+    tileErr = 0; tileOk = 0;
+    var opts = { crossOrigin: 'anonymous', minZoom: 2, maxZoom: 19, attribution: def.attribution };
+    if (def.baseOpts) for (var k in def.baseOpts) opts[k] = def.baseOpts[k];
+    tileLayer = L.tileLayer(def.base, opts);
+    tileLayer.on('tileload', function () { tileOk++; });
+    tileLayer.on('tileerror', function () { onTileError(kind); });
+    tileLayer.addTo(map);
+    if (def.extra) {
+      def.extra.forEach(function (ex) {
+        var eo = { crossOrigin: 'anonymous', minZoom: 2, maxZoom: 19 };
+        if (ex.opts) for (var q in ex.opts) eo[q] = ex.opts[q];
+        var l = L.tileLayer(ex.url, eo);
+        l.on('tileerror', function () {});
+        l.addTo(map);
+        tileExtra.push(l);
+      });
+    }
+    syncTileButtons();
+    scheduleDraw();
+  }
+
+  function initMap() {
+    map = L.map('map', {
+      zoomControl: false, attributionControl: true, minZoom: 2, maxZoom: 19,
+      worldCopyJump: true, preferCanvas: true, zoomSnap: 0, wheelPxPerZoomLevel: 110
+    });
+    map.setView([36.4, 129.0], 6);
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
+    L.control.scale({ position: 'bottomleft', imperial: false, maxWidth: 130 }).addTo(map);
+
+    map.createPane('tlOverlay');
+    var pane = map.getPane('tlOverlay');
+    pane.style.zIndex = 450;
+    pane.style.pointerEvents = 'none';
+    canvas = document.createElement('canvas');
+    canvas.className = 'tl-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    pane.appendChild(canvas);
+
+    photoLayer = L.layerGroup().addTo(map);
+
+    map.on('move zoom viewreset resize moveend', scheduleDraw);
+    map.on('zoomend', function () { scheduleDraw(); });
+    map.on('dragstart', function () {
+      if (state.follow) {
+        setFollow(false);
+        toast('지도를 직접 움직여 자동 추적을 껐어요 — 다시 켜려면 [◎ 자동 추적]');
+      }
+    });
+
+    setTileStyle('dark');
+
+    if (window.ResizeObserver) {
+      var t = 0;
+      new ResizeObserver(function () {
+        clearTimeout(t);
+        t = setTimeout(function () { if (map) { map.invalidateSize(); scheduleDraw(); } }, 80);
+      }).observe($('mapWrap'));
+    } else {
+      window.addEventListener('resize', function () { if (map) { map.invalidateSize(); scheduleDraw(); } });
+    }
+  }
+
+  // =====================================================================
+  // Canvas drawing
+  // =====================================================================
+  function scheduleDraw() {
+    if (state.playing) return;
+    if (drawRaf) return;
+    drawRaf = requestAnimationFrame(function () { drawRaf = 0; drawCanvas(); });
+  }
+
+  function lastWithT0LE(arr, T) {
+    var lo = 0, hi = arr.length - 1, idx = -1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (arr[mid].t0 <= T) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return idx;
+  }
+
+  function pointAtTime(pts, T) {
+    var n = pts.length;
+    if (T <= pts[0][2]) return [pts[0][0], pts[0][1]];
+    if (T >= pts[n - 1][2]) return [pts[n - 1][0], pts[n - 1][1]];
+    var lo = 0, hi = n - 1;
+    while (lo + 1 < hi) {
+      var mid = (lo + hi) >> 1;
+      if (pts[mid][2] <= T) lo = mid; else hi = mid;
+    }
+    var p0 = pts[lo], p1 = pts[hi], dt = p1[2] - p0[2];
+    var f = dt > 0 ? (T - p0[2]) / dt : 0;
+    return [p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f];
+  }
+
+  function computeCursor(T, dom) {
+    var d = state.data, acts = d.activities, visits = d.visits;
+    var idx = lastWithT0LE(acts, T);
+    for (var k = idx; k >= Math.max(0, idx - 3); k--) {
+      var a = acts[k];
+      if (a && T >= a.t0 && T <= a.t1 && a.t1 > dom.t0 && a.t0 < dom.t1) {
+        var p = pointAtTime(a.pts, T);
+        return { kind: 'act', act: a, mode: a.mode, lat: p[0], lng: p[1], cluster: null };
+      }
+    }
+    var vi = lastWithT0LE(visits, T);
+    var v = vi >= 0 ? visits[vi] : null;
+    if (v && T >= v.t0 && T <= v.t1 && v.t1 > dom.t0 && v.t0 < dom.t1) {
+      return { kind: 'visit', act: null, mode: null, lat: v.cluster.lat, lng: v.cluster.lng, cluster: v.cluster };
+    }
+    // 움직임·방문 사이의 빈 시간: 직전 기록 위에 머문 것으로 표시
+    var bestEnd = -Infinity, res = null;
+    if (vi >= 0) {
+      for (var q = vi; q >= Math.max(0, vi - 2); q--) {
+        var vv = visits[q];
+        if (vv.t1 <= T && vv.t1 > bestEnd) { bestEnd = vv.t1; res = { kind: 'idle', act: null, mode: null, lat: vv.cluster.lat, lng: vv.cluster.lng, cluster: vv.cluster }; }
+      }
+    }
+    if (idx >= 0) {
+      var aa = acts[idx];
+      if (aa.t1 <= T && aa.t1 > bestEnd) {
+        var e = aa.pts[aa.pts.length - 1];
+        bestEnd = aa.t1;
+        res = { kind: 'idle', act: null, mode: null, lat: e[0], lng: e[1], cluster: null };
+      }
+    }
+    if (res && bestEnd >= dom.t0) return res;
+    return null;
+  }
+
+  function traceFull(p2, a, proj) {
+    var pts = a.pts, n = pts.length;
+    var p = proj(pts[0][0], pts[0][1]);
+    p2.moveTo(p.x, p.y);
+    for (var i = 1; i < n; i++) { p = proj(pts[i][0], pts[i][1]); p2.lineTo(p.x, p.y); }
+  }
+  function tracePartial(p2, a, tA, tB, proj) {
+    var pts = a.pts, n = pts.length;
+    var s = pointAtTime(pts, tA), e = pointAtTime(pts, tB);
+    var p = proj(s[0], s[1]);
+    p2.moveTo(p.x, p.y);
+    for (var i = 0; i < n; i++) {
+      var t = pts[i][2];
+      if (t <= tA) continue;
+      if (t >= tB) break;
+      p = proj(pts[i][0], pts[i][1]);
+      p2.lineTo(p.x, p.y);
+    }
+    p = proj(e[0], e[1]);
+    p2.lineTo(p.x, p.y);
+  }
+
+  function drawLabel(ctx, text, x, y, strong) {
+    ctx.font = (strong ? '700 ' : '600 ') + '12px ' + FONT;
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = 'rgba(6,10,16,.92)';
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = strong ? '#FFE7A8' : '#F4F7FB';
+    ctx.fillText(text, x, y);
+  }
+
+  function updateHudCursor(cur) {
+    if (cur && cur.kind === 'act' && cur.mode && MODE_MAP[cur.mode]) {
+      var md = MODE_MAP[cur.mode];
+      hudMode.hidden = false;
+      hudMode.firstElementChild.style.background = md.color;
+      hudMode.lastElementChild.textContent = md.label;
+    } else if (cur && cur.kind === 'visit') {
+      hudMode.hidden = false;
+      hudMode.firstElementChild.style.background = '#FFD166';
+      hudMode.lastElementChild.textContent = '머무는 중';
+    } else {
+      hudMode.hidden = true;
+    }
+    if (cur && cur.kind === 'visit' && cur.cluster) {
+      hudPlace.hidden = false;
+      hudPlace.textContent = cur.cluster.label;
+    } else {
+      hudPlace.hidden = true;
+    }
+  }
+
+  function drawCanvas() {
+    if (!map || !canvas || !state.data) return;
+    var _d0 = performance.now();
+    var size = map.getSize(), W = size.x, H = size.y;
+    if (W <= 0 || H <= 0) return;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (canvasW !== W || canvasH !== H || canvasDpr !== dpr) {
+      canvasW = W; canvasH = H; canvasDpr = dpr;
+      canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+      canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    }
+    L.DomUtil.setPosition(canvas, map.containerPointToLayerPoint([0, 0]));
+    var ctx = cctx || (cctx = canvas.getContext('2d'));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    state.drawCount++;
+
+    var d = state.data, T = state.t, dom = state.domain, hidden = state.hidden;
+    var view = map.getBounds();
+    var sw = view.getSouth() - 0.02, ne = view.getNorth() + 0.02, we = view.getWest() - 0.02, ea = view.getEast() + 0.02;
+    var wrapWorld = (ea - we) >= 359;
+    var zoom = map.getZoom();
+    var proj = function (lat, lng) { return map.latLngToContainerPoint([lat, lng]); };
+
+    state.cursor = computeCursor(T, dom);
+    var cur = state.cursor;
+    var activeAct = cur && cur.kind === 'act' ? cur.act : null;
+
+    // ---- 1) 이동 경로: 이동수단별로 Path2D 하나에 모아 한 번씩 stroke ----
+    var paths = {};
+    var acts = d.activities, kmNow = 0;
+    for (var i = 0; i < acts.length; i++) {
+      var a = acts[i];
+      if (a.t0 > T) break; // t0 오름차순
+      if (a.t1 <= dom.t0 || a.t0 >= dom.t1) continue;
+      if (hidden[a.mode]) continue;
+      var tA = Math.max(a.t0, dom.t0), tB = Math.min(a.t1, T, dom.t1);
+      if (tB < tA) continue;
+      var frac = (a.t1 > a.t0) ? Math.max(0, Math.min(1, (tB - a.t0) / (a.t1 - a.t0))) : 1;
+      kmNow += a.dist * frac;
+      if (a.maxLat < sw || a.minLat > ne || (!wrapWorld && (a.maxLng < we || a.minLng > ea))) continue;
+      var p2 = paths[a.mode] || (paths[a.mode] = new Path2D());
+      if (tA <= a.t0 && tB >= a.t1) traceFull(p2, a, proj);
+      else tracePartial(p2, a, tA, tB, proj);
+    }
+    state.kmNow = kmNow;
+
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (var m in paths) {
+      if (!Object.prototype.hasOwnProperty.call(paths, m)) continue;
+      var md = MODE_MAP[m];
+      ctx.strokeStyle = md ? md.color : '#94A3B8';
+      ctx.lineWidth = m === 'flight' ? 2.6 : 3;
+      ctx.globalAlpha = 0.88;
+      ctx.stroke(paths[m]);
+    }
+    ctx.globalAlpha = 1;
+
+    if (activeAct && !hidden[activeAct.mode]) {
+      var col = (MODE_MAP[activeAct.mode] || MODE_MAP.other).color;
+      var ap = new Path2D();
+      tracePartial(ap, activeAct, Math.max(activeAct.t0, dom.t0), Math.min(T, activeAct.t1, dom.t1), proj);
+      ctx.save();
+      ctx.strokeStyle = col; ctx.globalAlpha = 0.22; ctx.lineWidth = 10; ctx.stroke(ap);
+      ctx.globalAlpha = 0.38; ctx.lineWidth = 5.5; ctx.stroke(ap);
+      ctx.globalAlpha = 0.8; ctx.lineWidth = 1.8; ctx.strokeStyle = '#ffffff'; ctx.stroke(ap);
+      ctx.restore();
+    }
+
+    // ---- 2) 방문 클러스터 (100m 묶음) ----
+    var clusters = d.clusters;
+    var labelQueue = [];
+    for (var ci = 0; ci < clusters.length; ci++) {
+      var c = clusters[ci];
+      var n = 0, inNow = false;
+      for (var vi = 0; vi < c.visits.length; vi++) {
+        var v = c.visits[vi];
+        if (v.t0 > T) break; // 방문은 시간순
+        if (v.t1 <= dom.t0 || v.t0 >= dom.t1) continue;
+        n++;
+        if (T >= v.t0 && T <= v.t1) inNow = true;
+      }
+      if (!n) continue;
+      if (c.lat < sw || c.lat > ne || (!wrapWorld && (c.lng < we || c.lng > ea))) continue;
+      var pt = proj(c.lat, c.lng);
+      var r = 3.2 + Math.min(13, Math.sqrt(n) * 2.3);
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, r, 0, TAU);
+      ctx.fillStyle = 'rgba(255,196,87,.88)';
+      ctx.fill();
+      ctx.lineWidth = 1.6; ctx.strokeStyle = 'rgba(10,14,21,.9)'; ctx.stroke();
+      if (inNow) {
+        var pulse = state.playing ? 0.5 + 0.5 * Math.sin(performance.now() / 260) : 0.4;
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, r + 3 + pulse * 3, 0, TAU);
+        ctx.strokeStyle = 'rgba(255,209,102,' + (0.75 - pulse * 0.35).toFixed(3) + ')';
+        ctx.lineWidth = 2; ctx.stroke();
+      }
+      if (c === state.highlight) {
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, r + 7, 0, TAU);
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, r + 12, 0, TAU);
+        ctx.strokeStyle = 'rgba(255,209,102,.55)'; ctx.lineWidth = 1.5; ctx.stroke();
+      }
+      if (c === state.highlight || zoom >= 13 || (zoom >= 10.5 && c.rank <= 10)) {
+        labelQueue.push({ c: c, x: pt.x, y: pt.y, r: r, n: n });
+      }
+    }
+    // 라벨은 원 위에 겹침을 피해 그림 (강조 > 많이 간 곳 순)
+    if (labelQueue.length) {
+      labelQueue.sort(function (a, b) { return (b.c === state.highlight ? 1e9 : 0) - (a.c === state.highlight ? 1e9 : 0) || a.c.rank - b.c.rank; });
+      var labelRects = [];
+      for (var qi = 0; qi < labelQueue.length; qi++) {
+        var q = labelQueue[qi];
+        var strong = q.c === state.highlight;
+        ctx.font = (strong ? '700 ' : '600 ') + '12px ' + FONT;
+        var tw = ctx.measureText(q.c.label).width;
+        var lx = q.x + q.r + 6, ly = q.y + 1;
+        if (lx + tw > W - 8) lx = q.x - q.r - 6 - tw;
+        if (lx < 4) lx = 4;
+        var rect = [lx - 2, ly - 9, lx + tw + 2, ly + 9];
+        var hit = false;
+        if (!strong) {
+          for (var li = 0; li < labelRects.length; li++) {
+            var lr = labelRects[li];
+            if (!(rect[2] < lr[0] || rect[0] > lr[2] || rect[3] < lr[1] || rect[1] > lr[3])) { hit = true; break; }
+          }
+        }
+        if (hit) continue;
+        labelRects.push(rect);
+        drawLabel(ctx, q.c.label, lx, ly, strong);
+      }
+    }
+
+    // ---- 3) 현재 위치 커서 ----
+    if (cur && cur.lat != null) {
+      var cp = proj(cur.lat, cur.lng);
+      var ccol = cur.mode && MODE_MAP[cur.mode] ? MODE_MAP[cur.mode].color : '#FFD166';
+      if (state.playing) {
+        var ph = (performance.now() % 1400) / 1400;
+        ctx.beginPath(); ctx.arc(cp.x, cp.y, 8 + ph * 20, 0, TAU);
+        ctx.strokeStyle = hexA(ccol, +(0.65 * (1 - ph)).toFixed(3)); ctx.lineWidth = 2.5; ctx.stroke();
+      }
+      ctx.beginPath(); ctx.arc(cp.x, cp.y, 10, 0, TAU);
+      ctx.fillStyle = hexA(ccol, 0.22); ctx.fill();
+      ctx.beginPath(); ctx.arc(cp.x, cp.y, 5.2, 0, TAU);
+      ctx.fillStyle = '#ffffff'; ctx.fill();
+      ctx.lineWidth = 2.4; ctx.strokeStyle = ccol; ctx.stroke();
+    }
+
+    updateHudCursor(cur);
+    hudKm.textContent = fmtKm(kmNow);
+    syncActiveDay();
+    var dms = performance.now() - _d0;
+    state.lastDrawMs = Math.round(dms * 10) / 10;
+    state.drawMsSum = (state.drawMsSum || 0) + dms;
+    state.drawMsN = (state.drawMsN || 0) + 1;
+  }
+
+  // =====================================================================
+  // Time / playback
+  // =====================================================================
+  function baseDuration() {
+    if (state.period.mode === 'day') return 16000; // 하루 보기: 1× = 16초
+    return Math.max(2000, 2000 * (state.domain.t1 - state.domain.t0) / DAY); // 1× = 2초/일
+  }
+
+  function periodStartT() {
+    var dom = state.domain;
+    if (state.period.mode === 'day' && state.data) {
+      var dd = state.data.dayMap[state.period.day];
+      if (dd && dd.t0 > dom.t0 && dd.t0 < dom.t1) return dd.t0; // 하루 보기는 그날 첫 기록부터
+    }
+    return dom.t0;
+  }
+
+  function startPlayback() {
+    if (!state.data) return;
+    if (state.t >= state.domain.t1 - 1) state.t = periodStartT();
+    state.playing = true;
+    lastNow = 0;
+    btnPlay.classList.add('playing');
+    btnPlay.setAttribute('aria-label', '일시정지');
+    if (!rafId) rafId = requestAnimationFrame(tick);
+  }
+  function stopPlayback() {
+    state.playing = false;
+    btnPlay.classList.remove('playing');
+    btnPlay.setAttribute('aria-label', '재생');
+  }
+  function tick(now) {
+    rafId = 0;
+    if (!state.playing) return;
+    if (!lastNow) lastNow = now;
+    var dt = Math.min(120, now - lastNow); lastNow = now;
+    var span = state.domain.t1 - state.domain.t0;
+    var rate = span / (baseDuration() / state.speed);
+    state.t += dt * rate;
+    if (state.t >= state.domain.t1) { state.t = state.domain.t1; stopPlayback(); }
+    updateTimeUI();
+    drawCanvas();
+    smoothCamera(dt);
+    if (state.playing) rafId = requestAnimationFrame(tick);
+  }
+
+  function setFollow(on) {
+    state.follow = !!on;
+    btnFollow.setAttribute('aria-pressed', state.follow ? 'true' : 'false');
+  }
+  function desiredZoom(cur) {
+    if (cur.kind === 'visit') return 15;
+    if (cur.act) {
+      switch (cur.act.mode) {
+        case 'flight': return 4.5;
+        case 'subway': case 'bus': case 'train': return 12.5;
+        case 'car': case 'moto': case 'cycling': return 13.5;
+        default: return 15;
+      }
+    }
+    return 14.5;
+  }
+  // 부드러운 자동 추적 카메라: 재생 중 매 프레임 목표(현재 위치)로 지수 보간해 이동한다.
+  // Leaflet 애니메이션을 예약하지 않으므로 일시정지·기간 전환 직후에 카메라가 튀는 일이 없다.
+  function smoothCamera(dt) {
+    if (!state.follow) return;
+    var cur = state.cursor;
+    if (!cur || cur.lat == null) return;
+    var dayMode = state.period.mode === 'day';
+    var size = map.getSize();
+    var pt = map.latLngToContainerPoint([cur.lat, cur.lng]);
+    var out = Math.abs(pt.x - size.x / 2) > size.x * 0.3 || Math.abs(pt.y - size.y / 2) > size.y * 0.3;
+    if (!dayMode && !out) return; // 전체·월별 보기: 화면 밖으로 나갈 때만 따라감
+    var c = map.getCenter();
+    var z = map.getZoom();
+    var wantZ = dayMode ? desiredZoom(cur) : z;
+    var tgtLng = cur.lng;
+    while (tgtLng - c.lng > 180) tgtLng -= 360;
+    while (tgtLng - c.lng < -180) tgtLng += 360;
+    var kc = 1 - Math.exp(-dt / 170);
+    var kz = 1 - Math.exp(-dt / 300);
+    var nLat = c.lat + (cur.lat - c.lat) * kc;
+    var nLng = c.lng + (tgtLng - c.lng) * kc;
+    var nZ = z + (wantZ - z) * kz;
+    if (Math.abs(nZ - wantZ) < 0.03) nZ = wantZ;
+    // 빠른 비행·순간이동으로 목표가 화면 밖으로 너무 멀어지면 바로 따라잡는다
+    var np = map.latLngToContainerPoint([nLat, nLng]);
+    if (Math.abs(np.x - size.x / 2) > size.x * 0.48 || Math.abs(np.y - size.y / 2) > size.y * 0.48) { nLat = cur.lat; nLng = tgtLng; }
+    map.setView([nLat, nLng], nZ, { animate: false });
+  }
+
+  function updateTimeUI() {
+    if (!state.data) return;
+    var d = new Date(state.t);
+    var dayMode = state.period.mode === 'day';
+    hudDate.textContent = d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + WD[d.getDay()] + '요일';
+    hudTime.textContent = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + (dayMode ? ':' + pad2(d.getSeconds()) : '');
+    timeLabel.textContent = d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    var span = state.domain.t1 - state.domain.t0;
+    var pct = span > 0 ? (state.t - state.domain.t0) / span : 0;
+    pct = Math.max(0, Math.min(1, pct));
+    if (!scrubActive) scrubber.value = Math.round(pct * 1000);
+    scrubber.style.setProperty('--p', (pct * 100).toFixed(1) + '%');
+    progLabel.textContent = Math.round(pct * 100) + '%';
+  }
+
+  var scrubActive = false;
+
+  // =====================================================================
+  // Period
+  // =====================================================================
+  function domainFor(period) {
+    var d = state.data;
+    if (!d) return { t0: 0, t1: 1 };
+    if (period.mode === 'month' && period.month) {
+      var r = monthRange(period.month);
+      var t0 = Math.max(d.t0, r[0]), t1 = Math.min(d.t1, r[1]);
+      if (t1 > t0) return { t0: t0, t1: t1 };
+    } else if (period.mode === 'day' && period.day) {
+      var s = dayStartFromKey(period.day);
+      var e = new Date(s);
+      e.setDate(e.getDate() + 1);
+      return { t0: s, t1: e.getTime() };
+    }
+    return { t0: d.t0, t1: d.t1 };
+  }
+
+  function setPeriod(period, opts) {
+    opts = opts || {};
+    stopPlayback();
+    state.period = { mode: period.mode, month: period.month || '', day: period.day || '' };
+    state.domain = domainFor(state.period);
+    state.t = periodStartT();
+    state.highlight = null;
+    if (map && map.closePopup) map.closePopup();
+    syncPeriodUI();
+    updateSpeedHint();
+    renderSidebar();
+    updateTimeUI();
+    if (!opts.noFit) fitPeriod();
+    scheduleDraw();
+  }
+
+  function syncPeriodUI() {
+    var p = state.period;
+    btnAll.setAttribute('aria-pressed', p.mode === 'all' ? 'true' : 'false');
+    monthSel.value = p.mode === 'month' ? p.month : '';
+    monthSel.classList.toggle('active', p.mode === 'month');
+    daySel.value = p.mode === 'day' ? p.day : '';
+    daySel.classList.toggle('active', p.mode === 'day');
+    var cols = monthBars.querySelectorAll('.month-col');
+    for (var i = 0; i < cols.length; i++) cols[i].setAttribute('aria-pressed', (p.mode === 'month' && cols[i].getAttribute('data-month') === p.month) ? 'true' : 'false');
+  }
+  function updateSpeedHint() {
+    speedHint.textContent = state.period.mode === 'day' ? '1× = 하루 16초' : '1× = 하루 2초';
+  }
+
+  function periodBounds() {
+    var d = state.data, dom = state.domain;
+    var minLat = 90, maxLat = -90, minLng = 180, maxLng = -180, any = false;
+    for (var i = 0; i < d.activities.length; i++) {
+      var a = d.activities[i];
+      if (a.t1 <= dom.t0 || a.t0 >= dom.t1) continue;
+      any = true;
+      if (a.minLat < minLat) minLat = a.minLat; if (a.maxLat > maxLat) maxLat = a.maxLat;
+      if (a.minLng < minLng) minLng = a.minLng; if (a.maxLng > maxLng) maxLng = a.maxLng;
+    }
+    for (i = 0; i < d.visits.length; i++) {
+      var v = d.visits[i];
+      if (v.t1 <= dom.t0 || v.t0 >= dom.t1) continue;
+      any = true;
+      if (v.lat < minLat) minLat = v.lat; if (v.lat > maxLat) maxLat = v.lat;
+      if (v.lng < minLng) minLng = v.lng; if (v.lng > maxLng) maxLng = v.lng;
+    }
+    if (!any) return null;
+    return { minLat: minLat, maxLat: maxLat, minLng: minLng, maxLng: maxLng };
+  }
+
+  function fitPeriod() {
+    var b = periodBounds();
+    if (!b || !map) return;
+    if (b.maxLat - b.minLat < 0.0008 && b.maxLng - b.minLng < 0.0008) {
+      map.setView([b.minLat, b.minLng], 15, { animate: false });
+      return;
+    }
+    map.fitBounds([[b.minLat, b.minLng], [b.maxLat, b.maxLng]], { padding: [46, 46], maxZoom: 15, animate: false });
+  }
+
+  function stepDay(dir) {
+    if (!state.data) return;
+    var days = state.data.days;
+    if (!days.length) return;
+    if (state.period.mode === 'day') {
+      var idx = -1;
+      for (var i = 0; i < days.length; i++) if (days[i].key === state.period.day) { idx = i; break; }
+      if (idx < 0) idx = Math.max(0, lastWithKey(days, fmtDayKey(state.t)));
+      var ni = idx + dir;
+      if (ni < 0 || ni >= days.length) { toast(dir < 0 ? '이전 기록 날짜가 없어요' : '다음 기록 날짜가 없어요'); return; }
+      setPeriod({ mode: 'day', day: days[ni].key });
+      return;
+    }
+    stopPlayback();
+    var dom = state.domain;
+    var curMid = midnightOf(state.t);
+    var target = null;
+    if (dir > 0) {
+      for (var j = 0; j < days.length; j++) {
+        var ds = dayStartFromKey(days[j].key);
+        if (ds > curMid && ds < dom.t1) { target = ds; break; }
+      }
+      if (target === null && state.t < dom.t1) target = dom.t1;
+      if (target === null) { toast('마지막 기록이에요'); return; }
+    } else {
+      for (var k = days.length - 1; k >= 0; k--) {
+        var ds2 = dayStartFromKey(days[k].key);
+        if (ds2 < curMid && ds2 >= dom.t0) { target = ds2; break; }
+      }
+      if (target === null && state.t > dom.t0) target = dom.t0;
+      if (target === null) { toast('처음 기록이에요'); return; }
+    }
+    state.t = Math.max(dom.t0, Math.min(dom.t1, target));
+    updateTimeUI();
+    scheduleDraw();
+  }
+  function lastWithKey(days, key) {
+    var idx = 0;
+    for (var i = 0; i < days.length; i++) if (days[i].key <= key) idx = i;
+    return idx;
+  }
+
+  // =====================================================================
+  // Sidebar rendering
+  // =====================================================================
+  function periodText() {
+    var p = state.period, d = state.data;
+    if (p.mode === 'month') { var q = p.month.split('-'); return q[0] + '년 ' + (+q[1]) + '월'; }
+    if (p.mode === 'day') return fmtDateFull(dayStartFromKey(p.day));
+    var a = new Date(d.t0), b = new Date(d.t1);
+    return a.getFullYear() + '.' + (a.getMonth() + 1) + '.' + a.getDate() + ' – ' + (b.getMonth() + 1) + '.' + b.getDate();
+  }
+  function periodSpanDays() {
+    var p = state.period;
+    if (p.mode === 'day') return 1;
+    if (p.mode === 'month') { var r = monthRange(p.month); return Math.round((r[1] - r[0]) / DAY); }
+    return Math.max(1, Math.round((midnightOf(state.data.t1) - midnightOf(state.data.t0)) / DAY) + 1);
+  }
+
+  function computeStats() {
+    var d = state.data, dom = state.domain, hidden = state.hidden;
+    var actCount = 0, km = 0, vis = 0, clusterSet = {}, hiddenCount = 0;
+    for (var i = 0; i < d.activities.length; i++) {
+      var a = d.activities[i];
+      if (a.t1 <= dom.t0 || a.t0 >= dom.t1) continue;
+      if (hidden[a.mode]) { hiddenCount++; continue; }
+      actCount++; km += a.dist;
+    }
+    for (i = 0; i < d.visits.length; i++) {
+      var v = d.visits[i];
+      if (v.t1 <= dom.t0 || v.t0 >= dom.t1) continue;
+      vis++; clusterSet[v.cluster.id] = 1;
+    }
+    var recDays = 0;
+    for (i = 0; i < d.days.length; i++) {
+      var ds = d.days[i].dateMs;
+      if (ds + DAY > dom.t0 && ds < dom.t1) recDays++;
+    }
+    if (state.period.mode === 'day') recDays = Math.min(recDays, 1);
+    return { actCount: actCount, km: km, vis: vis, clusters: Object.keys(clusterSet).length, recDays: recDays, hiddenCount: hiddenCount };
+  }
+
+  function addStat(value, unit, label) {
+    var el = document.createElement('div');
+    el.className = 'stat';
+    var b = document.createElement('b');
+    b.textContent = value;
+    if (unit) { var s = document.createElement('small'); s.textContent = unit; b.appendChild(s); }
+    var sp = document.createElement('span'); sp.textContent = label;
+    el.appendChild(b); el.appendChild(sp);
+    statGrid.appendChild(el);
+  }
+
+  function renderSidebar() {
+    if (!state.data) return;
+    var d = state.data, dom = state.domain, per = state.period;
+    periodLabel.textContent = periodText();
+    var ps = computeStats();
+
+    // ---- 개요 ----
+    statGrid.textContent = '';
+    addStat(fmtKm(ps.km), 'km', '총 이동 거리' + (ps.hiddenCount ? ' · 필터' : ''));
+    addStat(String(periodSpanDays()), '일', '기간');
+    addStat(String(ps.recDays), '일', '기록 일수');
+    addStat(String(ps.actCount), '건', '활동');
+    addStat(String(ps.vis), '회', '방문');
+    addStat(String(ps.clusters), '곳', '방문지');
+
+    // ---- 이동수단 막대 ----
+    modeBars.textContent = '';
+    var counts = {}, maxC = 0, totalC = 0;
+    for (var i = 0; i < d.activities.length; i++) {
+      var a = d.activities[i];
+      if (a.t1 <= dom.t0 || a.t0 >= dom.t1) continue;
+      counts[a.mode] = (counts[a.mode] || 0) + 1; totalC++;
+    }
+    var kmByMode = {}, modeOrder = [];
+    for (i = 0; i < d.activities.length; i++) {
+      var a2 = d.activities[i];
+      if (a2.t1 <= dom.t0 || a2.t0 >= dom.t1) continue;
+      kmByMode[a2.mode] = (kmByMode[a2.mode] || 0) + a2.dist;
+    }
+    MODES.forEach(function (m) { if (counts[m.id]) { modeOrder.push(m.id); if (counts[m.id] > maxC) maxC = counts[m.id]; } });
+    if (!modeOrder.length) {
+      var empty = document.createElement('p'); empty.className = 'bars-empty'; empty.textContent = '이 기간에는 이동 기록이 없어요.'; modeBars.appendChild(empty);
+    }
+    modeOrder.forEach(function (id) {
+      var md = MODE_MAP[id];
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'bar-row'; b.setAttribute('data-mode', id);
+      b.setAttribute('aria-pressed', state.hidden[id] ? 'false' : 'true');
+      b.title = md.label + ' ' + counts[id] + '건 · ' + fmtKm(kmByMode[id] || 0) + ' km — 눌러서 지도에서 숨기기/보이기';
+      var lab = document.createElement('span'); lab.className = 'bar-label';
+      var dot = document.createElement('i'); dot.style.background = md.color; lab.appendChild(dot); lab.appendChild(document.createTextNode(md.label));
+      var track = document.createElement('span'); track.className = 'bar-track';
+      var fill = document.createElement('span'); fill.className = 'bar-fill';
+      fill.style.width = Math.max(3, Math.round(counts[id] / maxC * 100)) + '%';
+      fill.style.background = md.color;
+      track.appendChild(fill);
+      var val = document.createElement('span'); val.className = 'bar-val';
+      var vb = document.createElement('b'); vb.textContent = counts[id]; val.appendChild(vb);
+      val.appendChild(document.createTextNode(' · ' + fmtKm(kmByMode[id] || 0) + 'km'));
+      b.appendChild(lab); b.appendChild(track); b.appendChild(val);
+      b.addEventListener('click', function () {
+        if (state.hidden[id]) delete state.hidden[id]; else state.hidden[id] = true;
+        renderSidebar(); renderLegend(); scheduleDraw();
+      });
+      modeBars.appendChild(b);
+    });
+    $('btnModeAll').style.visibility = Object.keys(state.hidden).length ? 'visible' : 'hidden';
+
+    // ---- 월별 막대 ----
+    monthBars.textContent = '';
+    var maxM = 0;
+    d.months.forEach(function (mm) { if (mm.km > maxM) maxM = mm.km; });
+    var multiYear = d.months.length && d.months[0].key.slice(0, 4) !== d.months[d.months.length - 1].key.slice(0, 4);
+    d.months.forEach(function (mm) {
+      var col = document.createElement('button');
+      col.type = 'button'; col.className = 'month-col'; col.setAttribute('data-month', mm.key);
+      col.setAttribute('aria-pressed', (per.mode === 'month' && per.month === mm.key) ? 'true' : 'false');
+      col.setAttribute('aria-label', mm.key + ' ' + fmtKm(mm.km) + ' km');
+      col.title = mm.key + ' · ' + fmtKm(mm.km) + ' km · 활동 ' + mm.acts + '건 · ' + mm.dayCount + '일 기록';
+      var mv = document.createElement('span'); mv.className = 'm-val'; mv.textContent = fmtKmShort(mm.km);
+      var mt = document.createElement('span'); mt.className = 'm-track';
+      var mb = document.createElement('span'); mb.className = 'm-bar';
+      mb.style.height = Math.max(4, Math.round(mm.km / (maxM || 1) * 100)) + '%';
+      mt.appendChild(mb);
+      var ml = document.createElement('span'); ml.className = 'm-lab';
+      ml.textContent = multiYear ? mm.key.slice(2, 4) + '.' + (+mm.key.slice(5)) : (+mm.key.slice(5)) + '월';
+      col.appendChild(mv); col.appendChild(mt); col.appendChild(ml);
+      col.addEventListener('click', function () {
+        if (state.period.mode === 'month' && state.period.month === mm.key) setPeriod({ mode: 'all' });
+        else setPeriod({ mode: 'month', month: mm.key });
+      });
+      monthBars.appendChild(col);
+    });
+
+    renderTopPlaces();
+    renderDayList();
+  }
+
+  function renderTopPlaces() {
+    topPlaces.textContent = '';
+    var d = state.data;
+    if (!d.topClusters.length) {
+      var p = document.createElement('li'); p.className = 'place-empty'; p.textContent = '방문 기록이 없어요.'; topPlaces.appendChild(p); return;
+    }
+    d.topClusters.forEach(function (c) {
+      var li = document.createElement('li');
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'place-row'; b.setAttribute('data-cluster', String(c.id));
+      if (state.highlight && state.highlight.id === c.id) b.setAttribute('aria-current', 'true');
+      b.title = c.label + ' — 눌러서 지도에서 확대';
+      var rank = document.createElement('span'); rank.className = 'place-rank'; rank.textContent = String(c.rank);
+      var nm = document.createElement('span'); nm.className = 'place-name';
+      var strong = document.createElement('strong'); strong.textContent = c.label;
+      var small = document.createElement('small');
+      small.textContent = '총 ' + fmtDur(c.totalMs) + ' · 최근 ' + fmtDateShort(c.lastT);
+      nm.appendChild(strong); nm.appendChild(small);
+      var cnt = document.createElement('span'); cnt.className = 'place-count';
+      var cb = document.createElement('b'); cb.textContent = c.count; cnt.appendChild(cb); cnt.appendChild(document.createTextNode('회'));
+      b.appendChild(rank); b.appendChild(nm); b.appendChild(cnt);
+      b.addEventListener('click', function () { focusCluster(c); });
+      li.appendChild(b);
+      topPlaces.appendChild(li);
+    });
+  }
+
+  function renderDayList() {
+    dayList.textContent = '';
+    var d = state.data, dom = state.domain;
+    var days = d.days.filter(function (dd) { return (dd.dateMs + DAY > dom.t0 && dd.dateMs < dom.t1) || (state.period.mode === 'day' && dd.key === state.period.day); });
+    dayCount.textContent = '기록 ' + days.length + '일';
+    days.forEach(function (dd) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'day-row'; b.setAttribute('data-day', dd.key);
+      if (dd.key === state.activeDay) b.classList.add('active');
+      var dt = new Date(dd.dateMs);
+      var dd1 = document.createElement('span'); dd1.className = 'day-date';
+      dd1.appendChild(document.createTextNode((dt.getMonth() + 1) + '월 ' + dt.getDate() + '일'));
+      var sm = document.createElement('small'); sm.textContent = WD[dt.getDay()]; dd1.appendChild(sm);
+      var meta = document.createElement('span'); meta.className = 'day-meta';
+      meta.textContent = '활동 ' + dd.acts + ' · 방문 ' + dd.visits + (dd.clusterCount ? ' · ' + dd.clusterCount + '곳' : '');
+      var km = document.createElement('span'); km.className = 'day-km'; km.textContent = fmtKm(dd.km) + ' km';
+      b.appendChild(dd1); b.appendChild(meta); b.appendChild(km);
+      b.addEventListener('click', function () { setPeriod({ mode: 'day', day: dd.key }); });
+      dayList.appendChild(b);
+    });
+    syncActiveDay(true);
+  }
+
+  var lastActiveDayShown = '';
+  function syncActiveDay(force) {
+    if (!state.period) return;
+    var key = fmtDayKey(state.t);
+    if (state.period.mode === 'day') key = state.period.day;
+    if (!force && key === lastActiveDayShown) { state.activeDay = key; return; }
+    lastActiveDayShown = key; state.activeDay = key;
+    var prev = dayList.querySelector('.day-row.active');
+    if (prev) prev.classList.remove('active');
+    var cur = dayList.querySelector('.day-row[data-day="' + key + '"]');
+    if (cur) cur.classList.add('active');
+  }
+
+  function renderLegend() {
+    legend.textContent = '';
+    var d = state.data;
+    if (!d) return;
+    MODES.forEach(function (m) {
+      if (!d.modeStats[m.id] || !d.modeStats[m.id].count) return;
+      if (state.hidden[m.id]) return;
+      var s = document.createElement('span');
+      var ic = document.createElement('i'); ic.style.background = m.color; s.appendChild(ic);
+      s.appendChild(document.createTextNode(m.label));
+      legend.appendChild(s);
+    });
+  }
+
+  function rebuildSelects() {
+    var d = state.data;
+    var multiYear = d.months.length && d.months[0].key.slice(0, 4) !== d.months[d.months.length - 1].key.slice(0, 4);
+    monthSel.textContent = '';
+    var o0 = document.createElement('option'); o0.value = ''; o0.textContent = '월별 보기'; monthSel.appendChild(o0);
+    d.months.forEach(function (mm) {
+      var o = document.createElement('option'); o.value = mm.key;
+      o.textContent = mm.key.slice(0, 4) + '년 ' + (+mm.key.slice(5)) + '월';
+      monthSel.appendChild(o);
+    });
+    daySel.textContent = '';
+    var o1 = document.createElement('option'); o1.value = ''; o1.textContent = '하루 보기'; daySel.appendChild(o1);
+    d.days.forEach(function (dd) {
+      var dt = new Date(dd.dateMs);
+      var o = document.createElement('option'); o.value = dd.key;
+      o.textContent = multiYear ? dd.key + ' (' + WD[dt.getDay()] + ')' : (dt.getMonth() + 1) + '월 ' + dt.getDate() + '일 (' + WD[dt.getDay()] + ')';
+      daySel.appendChild(o);
+    });
+  }
+
+  // =====================================================================
+  // Cluster focus / popup
+  // =====================================================================
+  function focusCluster(c) {
+    state.highlight = c;
+    var rows = topPlaces.querySelectorAll('.place-row');
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].getAttribute('data-cluster') === String(c.id)) rows[i].setAttribute('aria-current', 'true');
+      else rows[i].removeAttribute('aria-current');
+    }
+    if (map) {
+      map.flyTo([c.lat, c.lng], Math.max(map.getZoom(), 15.5), { duration: 0.9 });
+      var el = document.createElement('div');
+      el.className = 'cluster-pop';
+      var h = document.createElement('h4'); h.textContent = c.label; el.appendChild(h);
+      function row(label, value) {
+        var r = document.createElement('div'); r.className = 'cp-row';
+        var a = document.createElement('span'); a.textContent = label;
+        var b = document.createElement('b'); b.textContent = value;
+        r.appendChild(a); r.appendChild(b); el.appendChild(r);
+      }
+      row('방문', c.count + '회');
+      row('머문 시간', fmtDur(c.totalMs));
+      row('처음', fmtDateShort(c.firstT));
+      row('마지막', fmtDateShort(c.lastT));
+      row('좌표', c.lat.toFixed(4) + ', ' + c.lng.toFixed(4));
+      var foot = document.createElement('div');
+      foot.style.cssText = 'margin-top:6px;font-size:11px;color:#8fa0b6';
+      foot.textContent = '100m 안의 방문 ' + c.visits.length + '건을 한 곳으로 묶었어요.';
+      el.appendChild(foot);
+      L.popup({ className: 'cluster-pop-wrap', closeButton: true, offset: [0, -6], maxWidth: 260 })
+        .setLatLng([c.lat, c.lng]).setContent(el).openOn(map);
+    }
+    scheduleDraw();
+  }
+
+  // =====================================================================
+  // Data apply
+  // =====================================================================
+  function updateBadge() {
+    if (state.source === 'demo') {
+      dataBadge.textContent = '데모 데이터 · 가상의 서울·부산·도쿄 여행';
+      dataBadge.classList.add('demo');
+      dataBadge.title = '실제 기록이 아닌 가상의 샘플입니다. [내 파일 올리기]로 내 Timeline.json을 올려 보세요.';
+    } else {
+      dataBadge.textContent = state.fileName + ' · ' + (state.fileBytes / 1048576).toFixed(1) + ' MB · ' + Math.round(state.parseMs) + ' ms 분석';
+      dataBadge.classList.remove('demo');
+      dataBadge.title = '브라우저 안에서만 분석했습니다. 서버로 전송된 내용은 없습니다.';
+    }
+  }
+
+  function applyDataset(data, meta, ms) {
+    state.data = data;
+    state.source = meta.source;
+    state.fileName = meta.fileName || '';
+    state.fileBytes = meta.fileBytes || 0;
+    state.parseMs = ms || 0;
+    state.hidden = {};
+    state.highlight = null;
+    state.activeDay = ''; lastActiveDayShown = '';
+    if (map && map.closePopup) map.closePopup();
+    rebuildSelects();
+    renderLegend();
+    updateBadge();
+    setPeriod({ mode: 'all', month: '', day: '' });
+    // 첫 화면: 전체 범위로 맞추고 커서가 어디 있는지 보이도록 시작점으로
+    updateTimeUI();
+    scheduleDraw();
+  }
+
+  function showProgress(show, frac, text) {
+    loadProgress.hidden = !show;
+    if (typeof frac === 'number') loadBarFill.style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%';
+    if (text) loadText.textContent = text;
+  }
+
+  function processTimelineText(text, meta) {
+    var t0 = performance.now();
+    return (async function () {
+      showProgress(true, 0.04, 'Timeline.json 구조 찾는 중…');
+      await nextFrame();
+      var parsed = parseTimelineText(text);
+      showProgress(true, 0.3, 'semanticSegments ' + parsed.segments.length.toLocaleString() + '개 발견 · rawSignals는 건너뜁니다');
+      await nextFrame();
+      var data = await buildDataset(parsed, function (frac, done, total) {
+        showProgress(true, 0.3 + frac * 0.55, '세그먼트 분석 중… ' + done.toLocaleString() + ' / ' + total.toLocaleString());
+      });
+      showProgress(true, 0.92, '경로·방문지 그리는 중…');
+      await nextFrame();
+      var ms = performance.now() - t0;
+      applyDataset(data, meta, ms);
+      showProgress(false);
+      return ms;
+    })();
+  }
+
+  function handleFile(file) {
+    if (!file) return;
+    if (file.size > 500 * 1024 * 1024) { toast('500MB가 넘는 파일은 열 수 없어요'); return; }
+    var lower = (file.name || '').toLowerCase();
+    if (lower && !/\.json$/.test(lower) && file.type !== 'application/json') {
+      toast('Timeline.json 파일을 골라 주세요');
+      return;
+    }
+    (async function () {
+      try {
+        var text = await file.text();
+        var ms = await processTimelineText(text, { source: 'file', fileName: file.name || 'Timeline.json', fileBytes: file.size });
+        toast('분석 완료 · ' + Math.round(ms) + ' ms · 파일은 브라우저 밖으로 나가지 않았어요');
+      } catch (err) {
+        if (window.console) console.warn('Timeline parse failed', err);
+        showProgress(false);
+        var msg = err && err.message ? String(err.message).slice(0, 60) : '읽기 실패';
+        toast('이 파일은 Timeline.json 형식이 아니에요 (' + msg + ')');
+      }
+    })();
+  }
+
+  function loadDemo() {
+    try {
+      var demo = window.TIMELINE_DEMO;
+      if (!demo || !demo.semanticSegments) { toast('데모 데이터를 찾지 못했어요'); return Promise.resolve(); }
+      var parsed = { segments: demo.semanticSegments, frequent: extractFrequent(demo.userLocationProfile) };
+      return buildDataset(parsed, null).then(function (data) {
+        applyDataset(data, { source: 'demo', fileName: 'demo', fileBytes: 0 }, 0);
+      });
+    } catch (e) {
+      if (window.console) console.warn(e);
+      return Promise.resolve();
+    }
+  }
+
+  // =====================================================================
+  // Photos (EXIF)
+  // =====================================================================
+  var PHOTO_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3v12H4V7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+
+  function photoPopup(p) {
+    var wrap = document.createElement('div'); wrap.className = 'photo-pop';
+    var img = document.createElement('img'); img.src = p.url; img.alt = p.name || '사진'; wrap.appendChild(img);
+    var d = document.createElement('div'); d.className = 'pp-date';
+    d.textContent = p.dateMs ? fmtFullDateTime(p.dateMs) : '촬영 시각 정보 없음';
+    wrap.appendChild(d);
+    var s = document.createElement('div'); s.className = 'pp-sub';
+    s.textContent = 'GPS ' + p.lat.toFixed(4) + ', ' + p.lng.toFixed(4);
+    wrap.appendChild(s);
+    if (p.name) { var n = document.createElement('div'); n.className = 'pp-sub'; n.textContent = p.name; wrap.appendChild(n); }
+    return wrap;
+  }
+
+  function renderPhotoMarkers() {
+    if (!photoLayer) return;
+    photoLayer.clearLayers();
+    if (!state.showPhotos) return;
+    var icon = L.divIcon({ className: 'photo-pin-wrap', html: '<div class="photo-pin">' + PHOTO_SVG + '</div>', iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -14] });
+    state.photos.forEach(function (p) {
+      var m = L.marker([p.lat, p.lng], { icon: icon, keyboard: false, title: '사진' });
+      m.bindPopup(function () { return photoPopup(p); }, { maxWidth: 220, className: 'photo-pop-wrap' });
+      m.addTo(photoLayer);
+    });
+  }
+
+  function handlePhotoFiles(fileList) {
+    var arr = Array.prototype.slice.call(fileList || []).slice(0, 500);
+    if (!arr.length) return;
+    (async function () {
+      state.photos.forEach(function (p) { try { URL.revokeObjectURL(p.url); } catch (e) {} });
+      state.photos = [];
+      var withGps = 0, withDate = 0, skipped = 0, noExif = 0;
+      for (var i = 0; i < arr.length; i++) {
+        var f = arr[i];
+        if (!/jpe?g/i.test(f.type || '') && !/\.jpe?g$/i.test(f.name || '')) { skipped++; continue; }
+        try {
+          var buf = await f.arrayBuffer();
+          var ex = window.ExifReader ? window.ExifReader.parseJpeg(buf) : null;
+          if (!ex) { noExif++; continue; }
+          if (ex.dateMs) withDate++;
+          if (ex.lat !== null && ex.lng !== null) {
+            withGps++;
+            state.photos.push({ name: f.name || '사진', lat: ex.lat, lng: ex.lng, dateMs: ex.dateMs || null, url: URL.createObjectURL(f) });
+          }
+        } catch (err) { skipped++; }
+        if (i % 16 === 15) await nextFrame();
+      }
+      renderPhotoMarkers();
+      photoInfo.hidden = false;
+      var msg = '사진 ' + arr.length + '장 · GPS 위치 ' + withGps + '장';
+      if (withDate) msg += ' · 촬영 시각 ' + withDate + '장';
+      if (noExif) msg += ' · EXIF 없음 ' + noExif + '장';
+      if (skipped) msg += ' · JPEG 아님 ' + skipped + '장';
+      msg += ' — 사진도 브라우저 밖으로 나가지 않아요.';
+      photoInfo.textContent = msg;
+      if (withGps) toast('사진 ' + withGps + '장을 지도 위에 올렸어요');
+      else toast('GPS 위치가 담긴 JPEG 사진을 찾지 못했어요');
+    })();
+  }
+
+  // =====================================================================
+  // PNG export
+  // =====================================================================
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+
+  function drawShareOverlay(x, W, H) {
+    var d = new Date(state.t);
+    var dateStr = d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + WD[d.getDay()] + '요일';
+    var sub = '누적 ' + fmtKm(state.kmNow) + ' km';
+    if (state.data) sub += ' · 활동 ' + state.data.activities.length + '건 · 방문지 ' + state.data.clusterCount + '곳';
+    // 상단 좌측 카드
+    var bw = Math.min(W - 24, 360), bh = 86;
+    x.save();
+    roundRect(x, 12, 12, bw, bh, 14);
+    x.fillStyle = 'rgba(10,15,24,.82)'; x.fill();
+    x.lineWidth = 1; x.strokeStyle = 'rgba(255,255,255,.14)'; x.stroke();
+    x.fillStyle = '#FFD166'; x.font = '800 13px ' + FONT; x.textBaseline = 'alphabetic';
+    x.fillText('TIMELINE MAP', 28, 36);
+    x.fillStyle = '#F3F7FC'; x.font = '800 21px ' + FONT;
+    x.fillText(dateStr, 28, 62);
+    x.fillStyle = '#9fb0c5'; x.font = '600 12px ' + FONT;
+    x.fillText(sub, 28, 82);
+    // 하단 우측 워터마크
+    var wm = '브라우저에서만 처리 · 서버 전송 없음';
+    x.font = '600 11px ' + FONT;
+    var tw = x.measureText(wm).width;
+    roundRect(x, W - tw - 32, H - 34, tw + 20, 24, 8);
+    x.fillStyle = 'rgba(10,15,24,.72)'; x.fill();
+    x.fillStyle = '#9fb0c5'; x.fillText(wm, W - tw - 22, H - 18);
+    x.restore();
+  }
+
+  function exportPng() {
+    if (!state.data || !map) return;
+    var el = $('map');
+    var rect = el.getBoundingClientRect();
+    var W = Math.round(rect.width), H = Math.round(rect.height);
+    if (W < 10 || H < 10) return;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var c = document.createElement('canvas');
+    c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+    var x = c.getContext('2d');
+    x.scale(dpr, dpr);
+    x.fillStyle = '#0a1220'; x.fillRect(0, 0, W, H);
+    var tiles = el.querySelectorAll('.leaflet-tile');
+    for (var i = 0; i < tiles.length; i++) {
+      var img = tiles[i];
+      if (!img.complete || !img.naturalWidth) continue;
+      var r = img.getBoundingClientRect();
+      if (r.right < rect.left || r.left > rect.right || r.bottom < rect.top || r.top > rect.bottom) continue;
+      try { x.drawImage(img, r.left - rect.left, r.top - rect.top, r.width, r.height); } catch (e) { /* skip */ }
+    }
+    try { x.drawImage(canvas, 0, 0, W, H); } catch (e) { /* skip */ }
+    drawShareOverlay(x, W, H);
+    var d = new Date(state.t);
+    var name = 'timeline-map-' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '.png';
+    try {
+      c.toBlob(function (blob) {
+        if (!blob) { toast('이미지 저장에 실패했어요'); return; }
+        var a = document.createElement('a');
+        a.download = name;
+        a.href = URL.createObjectURL(blob);
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+        toast('현재 화면을 PNG로 저장했어요 (' + name + ')');
+      }, 'image/png');
+    } catch (err) {
+      toast('배경 지도 보안 정책 때문에 PNG를 만들 수 없어요');
+    }
+  }
+
+  // =====================================================================
+  // UI wiring
+  // =====================================================================
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 3200);
+  }
+  function showNotice(msg) {
+    mapNotice.textContent = msg;
+    mapNotice.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(function () { mapNotice.hidden = true; }, 6500);
+  }
+  function openSidebar(open) {
+    app.setAttribute('data-sidebar', open ? 'open' : 'closed');
+    btnSidebar.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function bindUI() {
+    // ----- top bar -----
+    $('btnUploadTop').addEventListener('click', function () { fileInput.click(); });
+    $('btnChoose').addEventListener('click', function () { fileInput.click(); });
+    fileInput.addEventListener('change', function () {
+      var f = fileInput.files && fileInput.files[0];
+      if (f) handleFile(f);
+      fileInput.value = '';
+    });
+    $('btnDemo').addEventListener('click', function () {
+      if (state.source === 'demo') { toast('이미 데모 데이터를 보고 있어요'); return; }
+      loadDemo().then(function () { toast('가상의 데모 데이터로 되돌렸어요'); });
+    });
+    $('btnPng').addEventListener('click', exportPng);
+
+    // ----- sidebar drawer (mobile) -----
+    btnSidebar.addEventListener('click', function () { openSidebar(app.getAttribute('data-sidebar') !== 'open'); });
+    $('btnSidebarClose').addEventListener('click', function () { openSidebar(false); });
+    backdrop.addEventListener('click', function () { openSidebar(false); });
+
+    // ----- photos -----
+    $('btnPhotos').addEventListener('click', function () { photoInput.click(); });
+    photoInput.addEventListener('change', function () {
+      if (photoInput.files && photoInput.files.length) handlePhotoFiles(photoInput.files);
+      photoInput.value = '';
+    });
+    chkPhotos.addEventListener('change', function () {
+      state.showPhotos = chkPhotos.checked;
+      renderPhotoMarkers();
+    });
+
+    // ----- map style -----
+    var styleBtns = document.querySelectorAll('.map-style button');
+    for (var i = 0; i < styleBtns.length; i++) {
+      styleBtns[i].addEventListener('click', function () { setTileStyle(this.getAttribute('data-tile')); });
+    }
+
+    // ----- period controls -----
+    btnAll.addEventListener('click', function () {
+      if (state.period.mode !== 'all') setPeriod({ mode: 'all' });
+    });
+    monthSel.addEventListener('change', function () {
+      if (monthSel.value) setPeriod({ mode: 'month', month: monthSel.value });
+      else if (state.period.mode !== 'all') setPeriod({ mode: 'all' });
+    });
+    daySel.addEventListener('change', function () {
+      if (daySel.value) setPeriod({ mode: 'day', day: daySel.value });
+      else if (state.period.mode !== 'all') setPeriod({ mode: 'all' });
+    });
+    $('btnModeAll').addEventListener('click', function () {
+      state.hidden = {};
+      renderSidebar(); renderLegend(); scheduleDraw();
+    });
+
+    // ----- transport -----
+    btnPlay.addEventListener('click', function () { if (state.playing) stopPlayback(); else startPlayback(); });
+    $('btnPrev').addEventListener('click', function () { stepDay(-1); });
+    $('btnNext').addEventListener('click', function () { stepDay(1); });
+    $('btnReset').addEventListener('click', function () {
+      stopPlayback();
+      state.t = periodStartT();
+      updateTimeUI(); scheduleDraw();
+    });
+
+    // ----- speed -----
+    var speedBtns = document.querySelectorAll('.ctrl-group.speed button');
+    for (i = 0; i < speedBtns.length; i++) {
+      speedBtns[i].addEventListener('click', function () {
+        state.speed = parseFloat(this.getAttribute('data-speed')) || 1;
+        for (var k = 0; k < speedBtns.length; k++) speedBtns[k].setAttribute('aria-pressed', speedBtns[k] === this ? 'true' : 'false');
+        updateSpeedHint();
+      });
+    }
+
+    // ----- camera -----
+    btnFollow.addEventListener('click', function () {
+      setFollow(!state.follow);
+      toast(state.follow ? '자동 추적을 켰어요' : '자동 추적을 껐어요');
+    });
+    $('btnFit').addEventListener('click', function () { fitPeriod(); });
+
+    // ----- scrubber -----
+    scrubber.addEventListener('pointerdown', function () { scrubActive = true; });
+    window.addEventListener('pointerup', function () { scrubActive = false; });
+    scrubber.addEventListener('input', function () {
+      stopPlayback();
+      var v = (+scrubber.value) / 1000;
+      state.t = state.domain.t0 + (state.domain.t1 - state.domain.t0) * v;
+      updateTimeUI(); scheduleDraw();
+    });
+
+    // ----- keyboard -----
+    document.addEventListener('keydown', function (e) {
+      var tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
+      if (e.code === 'Space') { e.preventDefault(); if (state.playing) stopPlayback(); else startPlayback(); }
+    });
+
+    // ----- drag & drop (window) -----
+    function hasFiles(e) {
+      var types = e.dataTransfer && e.dataTransfer.types;
+      if (!types) return false;
+      for (var k = 0; k < types.length; k++) if (types[k] === 'Files') return true;
+      return false;
+    }
+    var dragDepth = 0;
+    window.addEventListener('dragenter', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); dragDepth++; dropOverlay.hidden = false;
+    });
+    window.addEventListener('dragover', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      try { e.dataTransfer.dropEffect = 'copy'; } catch (err) {}
+    });
+    window.addEventListener('dragleave', function (e) {
+      if (!hasFiles(e)) return;
+      dragDepth--; if (dragDepth <= 0) { dragDepth = 0; dropOverlay.hidden = true; }
+    });
+    window.addEventListener('drop', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); dragDepth = 0; dropOverlay.hidden = true;
+      var files = Array.prototype.slice.call(e.dataTransfer.files || []);
+      if (!files.length) return;
+      var imgs = files.filter(function (f) { return /^image\//.test(f.type || '') && /jpe?g/i.test(f.type || f.name || ''); });
+      var others = files.filter(function (f) { return imgs.indexOf(f) < 0; });
+      if (others.length) handleFile(others[0]);
+      if (imgs.length) handlePhotoFiles(imgs);
+    });
+    dropzone.addEventListener('dragover', function (e) { if (hasFiles(e)) { e.preventDefault(); dropzone.classList.add('dragover'); } });
+    dropzone.addEventListener('dragleave', function () { dropzone.classList.remove('dragover'); });
+    dropzone.addEventListener('drop', function () { dropzone.classList.remove('dragover'); });
+  }
+
+  // =====================================================================
+  // Debug / test hooks
+  // =====================================================================
+  function snapshot() {
+    var d = state.data || {};
+    var modeCounts = {}, modeKm = {};
+    (d.activities || []).forEach(function (a) {
+      if (a.t1 <= state.domain.t0 || a.t0 >= state.domain.t1) return;
+      modeCounts[a.mode] = (modeCounts[a.mode] || 0) + 1;
+      modeKm[a.mode] = Math.round(((modeKm[a.mode] || 0) + a.dist) * 10) / 10;
+    });
+    return {
+      source: state.source, fileName: state.fileName, fileBytes: state.fileBytes, parseMs: state.parseMs,
+      period: { mode: state.period.mode, month: state.period.month, day: state.period.day },
+      domain: [state.domain.t0, state.domain.t1], t: state.t, playing: state.playing, speed: state.speed, follow: state.follow,
+      totalKm: d.totalKm, actCount: d.activities ? d.activities.length : 0, visitCount: d.visits ? d.visits.length : 0,
+      clusterCount: d.clusters ? d.clusters.length : 0, dayCount: d.days ? d.days.length : 0, monthCount: d.months ? d.months.length : 0,
+      modeCounts: modeCounts, modeKm: modeKm,
+      top: (d.topClusters || []).map(function (c) { return { rank: c.rank, name: c.label, count: c.count, hours: Math.round(c.totalMs / 360000) / 10, lat: c.lat, lng: c.lng }; }),
+      cursor: state.cursor ? { kind: state.cursor.kind, mode: state.cursor.mode, lat: state.cursor.lat, lng: state.cursor.lng, place: state.cursor.cluster ? state.cursor.cluster.label : null } : null,
+      kmNow: Math.round(state.kmNow * 10) / 10, drawCount: state.drawCount, hidden: Object.keys(state.hidden).filter(function (k) { return state.hidden[k]; }),
+      center: map ? [map.getCenter().lat, map.getCenter().lng] : null, zoom: map ? +map.getZoom().toFixed(2) : null,
+      highlight: state.highlight ? { name: state.highlight.label, count: state.highlight.count } : null,
+      photos: state.photos.length, tileStyle: tileStyle,
+      lastDrawMs: state.lastDrawMs || 0, avgDrawMs: state.drawMsN ? Math.round(state.drawMsSum / state.drawMsN * 100) / 100 : 0, drawMsN: state.drawMsN || 0,
+      canvas: canvas ? [canvas.width, canvas.height] : null
+    };
+  }
+
+  window.__tl = {
+    snapshot: snapshot,
+    state: state,
+    setPeriod: setPeriod,
+    play: startPlayback,
+    pause: stopPlayback,
+    setTime: function (t) { state.t = t; updateTimeUI(); drawCanvas(); },
+    loadText: function (text, name) { return processTimelineText(text, { source: 'file', fileName: name || 'inline.json', fileBytes: text.length }); },
+    loadDemo: loadDemo,
+    focusCluster: focusCluster,
+    exportPng: exportPng
+  };
+
+  // =====================================================================
+  // Init
+  // =====================================================================
+  function init() {
+    app = $('app'); dropzone = $('dropzone'); fileInput = $('fileInput'); photoInput = $('photoInput');
+    loadProgress = $('loadProgress'); loadBarFill = $('loadBarFill'); loadText = $('loadText'); photoInfo = $('photoInfo');
+    dataBadge = $('dataBadge'); statGrid = $('statGrid'); periodLabel = $('periodLabel');
+    modeBars = $('modeBars'); monthBars = $('monthBars'); topPlaces = $('topPlaces'); dayList = $('dayList'); dayCount = $('dayCount');
+    legend = $('legend'); sidebar = $('sidebar');
+    hudDate = $('hudDate'); hudTime = $('hudTime'); hudMode = $('hudMode'); hudPlace = $('hudPlace'); hudKm = $('hudKm');
+    timeLabel = $('timeLabel'); scrubber = $('scrubber'); progLabel = $('progLabel'); speedHint = $('speedHint');
+    btnPlay = $('btnPlay'); btnAll = $('btnAll'); monthSel = $('monthSel'); daySel = $('daySel');
+    btnFollow = $('btnFollow'); btnSidebar = $('btnSidebar'); backdrop = $('backdrop');
+    toastEl = $('toast'); dropOverlay = $('dropOverlay'); mapNotice = $('mapNotice'); chkPhotos = $('chkPhotos');
+
+    bindUI();
+    initMap();
+    loadDemo();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

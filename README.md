@@ -1,0 +1,157 @@
+# Timeline Map — 내 1년 이동 지도 (독립 웹 버전)
+
+Google 지도 타임라인 내보내기 파일(**Timeline.json**)을 브라우저에서만 읽어
+1년의 이동을 실제 지도 위에 재생·분석하는 **정적 웹 앱 MVP**입니다.
+빌드 도구·서버·데이터베이스·API 키가 필요 없고, 폴더를 그대로 GitHub Pages / Vercel / Cloudflare Pages에 올리면 끝납니다.
+
+- 라이브 데모 데이터: 가상의 서울 일상 · 부산 여행 · 도쿄 여행 (실제 기록 아님)
+- 지도: Leaflet 1.9.4 (로컬 vendored) + Esri World Dark Gray 타일 (키 없음) + OpenStreetMap 기본 지도
+- 렌더링: 지도 위 Canvas 오버레이(이동수단별 `Path2D` 배치) — 수만 GPS 점도 가볍게 재생
+
+---
+
+## 1. 기능
+
+| 구분 | 내용 |
+|---|---|
+| 업로드 | 드래그&드롭 · 파일 선택 (`<input type="file" accept=".json,application/json">`). 33.6MB(3,595 세그먼트) 파일을 약 **90ms**에 파싱 |
+| 파싱 | `semanticSegments`의 `timelinePath` · `activity` · `visit`만 사용, **`rawSignals`는 아예 읽지 않음** (문자열에서 `semanticSegments` 배열 블록만 잘라 `JSON.parse`) |
+| 이동수단 | 도보 · 러닝 · 지하철 · 버스 · 차량 · 기차 · 자전거 · 오토바이 · 비행 · 기타 — 색상 구분 + 클릭 필터(숨기기/보이기) |
+| 방문지 | 방문(`visit`)을 **100m 근접 클러스터**로 묶고 방문 횟수 **Top 10** · 클릭 시 확대 + 상세 팝업 |
+| 재생 | `1× = 2초/일` (`0.5× 4초/일`, `1× 2초/일`, `2× 1초/일`, `4× 0.5초/일`), 하루 보기는 `1× = 16초`. 스크러버 · 이전/다음 날짜 · 처음으로 · 일시정지 |
+| 기간 필터 | 전체 / 월별(12개월 막대 클릭) / 하루(기록 있는 날 목록) |
+| 자동 추적 카메라 | 재생 중 현재 위치를 부드럽게 따라가고, 하루 보기에서는 이동수단에 맞춰 줌(도보 15 · 지하철/버스 12.5 · 차량 13.5 · 비행 4.5). 지도를 직접 드래그하면 자동 추적이 꺼짐 |
+| 통계 | 총 이동 거리 · 기간 · 기록 일수 · 활동 · 방문 · 방문지, 이동수단별 막대, 월별 막대, 자주 간 곳 Top 10, 일자별 타임라인 |
+| 공유 | **현재 화면 PNG 저장** — 타일 + 경로 + 커서 + 날짜/누적 km 카드 + "브라우저에서만 처리" 워터마크 |
+| 보너스 | **로컬 사진 EXIF** — JPEG의 GPS·촬영 시각을 순수 JS(`exif.js`)로 읽어 지도에 사진 핀 표시 (사진도 서버 전송 0) |
+| 반응형 | 320px ~ 1440px. 모바일에서는 분석 패널이 드로어로 열림, 가로 넘침 없음 |
+| 지도 스타일 | 우상단 `다크 / 기본` 토글. 타일 실패 시 자동 폴백(다크 → OSM 기본 → Esri Street) + 안내 |
+
+### 프라이버시 설계 (100% 로컬)
+
+- **파일은 브라우저 안에서만** `File.text()` → 메모리 파싱 → Canvas/Leaflet 렌더로 처리됩니다. 업로드·분석·광고 스크립트 없음, 외부 폰트 없음.
+- 네트워크 요청은 **지도 타일뿐**(Esri · OpenStreetMap). 좌표가 어떤 서버로도 전송되지 않으며, 역지오코딩도 하지 않습니다.
+- 새로고침하면 모든 기록이 메모리에서 사라집니다. (localStorage에도 저장하지 않음)
+- 기본 화면의 데모 데이터는 **창작한 가상의 샘플**이며 실제 사용자 데이터와 무관합니다.
+
+---
+
+## 2. 폴더 구조
+
+```
+web-apps/timeline-map/
+├── index.html            화면 구조 (헤더 · 사이드바 · 지도 · 재생바)
+├── styles.css            다크 테마 · 반응형 (320/390/1280)
+├── app.js                파싱 · 집계 · Canvas 렌더 · 재생 · UI · PNG 내보내기
+├── demo-data.js          가상의 데모 Timeline (서울·부산·도쿄, 27일 · 12개월)
+├── exif.js               경량 JPEG EXIF 파서 (GPS · DateTimeOriginal · OffsetTimeOriginal)
+├── vendor/leaflet/       Leaflet 1.9.4 (BSD-2, 오프라인 벤더링)
+└── README.md
+```
+
+빌드 스텝 없음. 모든 경로가 상대 경로라서 `https://아이디.github.io/저장소이름/` 같은 하위 경로에서도 그대로 동작합니다.
+
+---
+
+## 3. 내보내기 파일 준비 (Google 지도 앱)
+
+1. Google 지도 앱 → 프로필 → **설정 → 위치 → 위치 서비스 → 타임라인**
+2. **타임라인 데이터 내보내기** → `Timeline.json` 저장 (수십 MB)
+3. 이 웹 앱에서 **[내 파일 올리기]** 또는 첫 화면 왼쪽 패널에 드래그&드롭
+
+형식: `{ "semanticSegments": [ { "startTime", "endTime", "timelinePath" | "activity" | "visit" }, ... ], "rawSignals": [...], "userLocationProfile": {"frequentPlaces": [...]} }`
+- `visit.topCandidate.semanticType`이 `INFERRED_HOME`/`INFERRED_WORK`이고 `frequentPlaces`에 `HOME`/`WORK` 라벨이 있으면 클러스터를 **집 / 직장**으로 표시합니다. (집·직장이 100m 안이면 `집·직장`)
+- Google 내보내기에는 장소 **이름**이 없으므로 나머지는 `장소 1`, `장소 2`… 로 표시됩니다(팝업에 좌표·머문 시간·처음/마지막 방문 표시). `topCandidate.name` 필드가 있으면 그 이름을 사용합니다.
+- `timelinePath` 점은 같은 시간대의 `activity` 구간 안에 들어가는 점만 실제 경로로 이어 그립니다(나머지 정지 중 점은 무시). `activity`가 하나도 없는 파일이면 `timelinePath` 전체를 `기타` 경로로 그립니다.
+- 날짜 경계·시각 표시는 브라우저의 로컬 시간대를 따릅니다.
+
+---
+
+## 4. 로컬 실행
+
+```bash
+cd web-apps/timeline-map
+python3 -m http.server 8000
+# 브라우저에서 http://localhost:8000 열기
+```
+
+> `index.html`을 `file://`로 직접 열어도 대부분 동작하지만, 일부 환경에서는 OSM 타일이 Referer 없음으로 거부될 수 있어 간단한 로컬 서버를 권장합니다.
+> 이 폴더 밖으로 나가는 요청은 지도 타일(Esri/OSM)뿐입니다.
+
+---
+
+## 5. 배포 (서버비 0원)
+
+### GitHub Pages
+```bash
+cd web-apps/timeline-map
+git init && git add . && git commit -m "Timeline Map MVP"
+gh repo create timeline-map --public --source=. --push
+gh api -X POST repos/:owner/timeline-map/pages -f "source[branch]=main" -f "source[path]=/"
+# → https://<아이디>.github.io/timeline-map/
+```
+(또는 저장소 Settings → Pages → Branch `main` / `(root)`)
+
+### Vercel
+```bash
+cd web-apps/timeline-map
+npx vercel --prod        # 또는 vercel.com에서 폴더를 통째로 드래그&드롭
+```
+Framework Preset: **Other**, Build Command 없음, Output Directory `.`
+
+### Cloudflare Pages
+- 대시보드 → Workers & Pages → Create → Pages → **Direct Upload**로 폴더 업로드 (또는 Git 연결, 빌드 명령 비움, 출력 디렉터리 `/`)
+
+### Netlify
+- app.netlify.com/drop 에 폴더 드래그&드롭
+
+모두 정적 파일 호스팅이라 비용 0원, 커스텀 도메인 연결도 무료 플랜에서 가능합니다.
+
+---
+
+## 6. 지도 타일 메모
+
+- **다크(기본값)**: Esri `Canvas/World_Dark_Gray_Base` + `World_Dark_Gray_Reference`(라벨). API 키 없이 동작하고 CORS(`access-control-allow-origin: *`)를 보내 PNG 내보내기에도 포함됩니다.
+- **기본**: OpenStreetMap 표준 타일 (한국어 지명 포함).
+- 원래 계획했던 **CARTO Dark Matter**(`basemaps.cartocdn.com/dark_all/...`)는 지금 API 키 없이 요청하면 `API KEY REQUIRED` 워터마크 타일만 돌려줘서 사용할 수 없습니다. (2026-12-31 확인)
+- 타일을 바꾸려면 `app.js`의 `TILE_DEFS` 객체만 수정하면 됩니다. 실패 시 폴백 순서: `dark → osm → street`.
+- Esri 타일은 최대 네이티브 줌 16이라 그 이상은 확대(업스케일)해서 보여줍니다(`maxNativeZoom: 16`).
+
+---
+
+## 7. 조작법 요약
+
+| 동작 | 방법 |
+|---|---|
+| 재생/일시정지 | ▶ 버튼 또는 `Space` (입력칸 밖) |
+| 속도 | `0.5× 1× 2× 4×` — 전체·월별: `1× = 하루 2초`, 하루 보기: `1× = 16초` |
+| 기간 | `전체` / `월별 보기` 드롭다운 또는 월별 막대 / `하루 보기` 드롭다운 또는 일자별 타임라인 |
+| 날짜 이동 | ⏮ ⏭ (하루 보기에서는 기록 있는 이전/다음 날짜로, 전체·월별에서는 커서를 이전/다음 기록 날짜로) |
+| 위치 이동 | 스크러버 드래그, ↺(처음으로), ⤢ 범위(현재 기간 전체 보기) |
+| 이동수단 필터 | 사이드바 `이동수단` 막대 클릭(숨김/표시), `전체 보기`로 초기화. 필터 시 통계에도 반영 |
+| 자주 간 곳 | Top 10 클릭 → 확대 + 흰 테두리 강조 + 정보 팝업 |
+| 배경 지도 | 우상단 `다크 / 기본` |
+| PNG 저장 | 우상단 `PNG 저장` → `timeline-map-YYYYMMDD.png` 다운로드 |
+| 사진 핀 | `사진(EXIF) 추가`로 JPEG 여러 장 선택 → GPS 있는 사진만 핀 표시, 핀 클릭 시 썸네일 팝업 |
+
+---
+
+## 8. 확장 포인트 (향후)
+
+- **애드센스**: `index.html`에 `<ins class="adsbygoogle">` 슬롯과 스크립트 한 줄 추가. 개인정보 처리방침·쿠키 동의 문구를 함께 넣고, "파일 내용은 서버로 전송되지 않음" 설명은 그대로 유지.
+- **MP4 리캡 내보내기**: 재생 중인 `<canvas>`(타일은 지도 캔버스에 합성한 오프스크린 캔버스)를 `canvas.captureStream(30)` + `MediaRecorder('video/webm;codecs=vp9')`로 녹화하거나, 프레임별로 `drawCanvas()` 후 `Blob`을 모아 ffmpeg.wasm으로 mp4 변환. `exportPng()`의 합성 로직(타일 + 오버레이 + HUD)을 그대로 프레임 함수로 재사용하면 됩니다.
+- **역지오코딩(선택)**: 좌표를 외부 API로 보내야 하므로 반드시 사용자 동의 토글을 두고, 기본값은 꺼짐. 프라이버시 문구를 "파일은 브라우저 안에서만 처리"에서 "선택한 좌표만 역지오코딩을 위해 전송"으로 바꿔 표기.
+- **PWA/오프라인**: `manifest.webmanifest` + Service Worker로 앱 셸과 최근 타일 캐시.
+- **다국어**: UI 문자열을 `I18N` 객체로 모아 `navigator.language`로 선택.
+- **다른 내보내기 형식**: 구형 Google Takeout `Records.json`(위치 기록 배열) 어댑터를 `parseTimelineText` 앞단에 추가.
+- **테스트 훅**: 콘솔에서 `__tl.snapshot()`, `__tl.setPeriod({mode:'day', day:'2026-07-10'})`, `__tl.setTime(ms)`, `__tl.play()`, `__tl.pause()`, `__tl.loadText(json)` 등으로 상태를 확인·조작할 수 있습니다. (검증용)
+
+---
+
+## 9. 알려진 한계
+
+- 실제 Google 내보내기에는 장소 이름이 없어 대부분 `장소 N`으로 보입니다. (역지오코딩 없이 프라이버시를 지키기 위한 선택)
+- `activity` 거리(`distanceMeters`)가 없는 파일은 시작·끝 직선거리로 대체합니다.
+- 비행(`FLYING`)은 대권 항로 곡선으로 근사합니다.
+- 사진 EXIF는 JPEG만 지원합니다(HEIC/PNG 미지원).
+- 지도 타일은 인터넷이 필요합니다. 오프라인에서는 경로 오버레이만 표시됩니다.

@@ -115,7 +115,7 @@
     moveSec: 1.0,         // v17: 호환용 별칭 (= daySec)
     daySec: 1.0,          // v17: 하루당 표시 시간(초) — 0.1~10.0, 기본 1.0 (dayTenths / 10)
     speed: 2,             // v17: 카메라 프로파일용 파생 배율 = 2 / daySec
-    moves: [],            // v17: 현재 기간의 실제 이동(Trip) 시퀀스 (하루 K건 균등 분할 dur)
+    moves: [],            // v18: 현재 기간의 실제 이동(Trip) 시퀀스 (하루 거리 비례 분배 dur)
     playDays: [],         // v17: 이동이 1건 이상 있는 활성 날짜 그룹 [{key,dateMs,moves,dur,start,index}]
     playEndT: 0,          // v17: 마지막 이동 종료 시각(최대 T1) — 완료 프레임에서 전체 동선 보장
     playPos: 0,           // v17: 이동 시퀀스 재생 위치(ms, 0 ~ totalPlay)
@@ -159,7 +159,7 @@
   }
 
   // ---------- v17: 하루당 표시 시간(초) — 0.1초 스테퍼 (0.1 ~ 10.0초, 기본 1.0초) ----------
-  // 선택 기간의 이동을 로컬 날짜별로 묶고, 하루에 K건이면 각 이동에 daySec ÷ K 초를 균등 배분한다.
+  // 선택 기간의 이동을 로컬 날짜별로 묶고, 일반 이동은 하루 daySec을 거리 비례로 배분한다(거리 합 0이면 균등).
   // 부동소수점 오차 없이 정수 텐스(0.1초 = 1) 단위로 계산하고, 저장 키는 v17 전용 키를 쓴다.
   var DAY_SEC_KEY = 'timeline-map.day.sec.v17';
   var DAY_TENTHS_MIN = 1;    // 0.1초
@@ -1163,9 +1163,11 @@
   // =====================================================================
   // Time / playback
   // =====================================================================
-  // ---- v17: 하루 균등 분할(day-split) 재생 타임라인 ----
+  // ---- v18: 하루 거리 비례 분할(day-split) 재생 타임라인 ----
   // 선택 기간의 실제 activity를 로컬 날짜(YYYY-MM-DD)별로 묶어 이동이 1건 이상 있는 날(active days)만 시간순 정렬한다.
-  // 하루에 K건이면 일반 이동은 daySec ÷ K 초씩 균등 분할하고, 나라 이동(비행·≥500km)은 max(daySec ÷ K, 3.0)초로 보장한다.
+  // 일반 이동(!long)은 하루 daySec을 이동 거리(a.dist, km) 비율로 나눠 갖는다 — 1.0초/일이면 0.5km≈50ms · 9.5km≈950ms, 합계 = 정확히 daySec.
+  // 거리 합이 0인 예외일은 기존처럼 균등 분할(daySec ÷ normalCount), 거리 0km 이동은 0ms로 건너뛴다.
+  // 나라 이동(비행·≥500km, long)은 로컬 이동의 daySec을 잡아먹지 않게 별도로 max(daySec ÷ K, 3.0)초를 보장한다.
   // 하루 안의 빈 체류 시간과 이동이 0건인 날짜는 재생 목록에 없으므로 자연스럽게 건너뛴다.
   var LONG_MOVE_MIN_SEC = 3.0;
   function buildMoves() {
@@ -1189,10 +1191,29 @@
       var day = days[di];
       day.index = di; day.start = c; day.dur = 0;
       var K = day.moves.length;
-      var perDur = K > 0 ? daySecMs / K : 0; // 하루 K건 균등 분할
+      var perDur = K > 0 ? daySecMs / K : 0; // 나라 이동(비행·≥500km) 최소 보장 계산용 — v17의 max(daySec÷K, 3.0) 유지
+      // v18: 일반 이동끼리 나눌 daySec 배분 — 거리 합(a.dist, km) 기준 비례, 합이 0이면 균등 분할
+      var sumDist = 0, normalCount = 0, kk;
+      for (kk = 0; kk < K; kk++) {
+        var mn = day.moves[kk];
+        if (mn.long) continue;
+        normalCount++;
+        var dk = mn.a ? mn.a.dist : 0;
+        if (isFinite(dk) && dk > 0) sumDist += dk;
+      }
+      day.sumDist = sumDist; day.normalCount = normalCount;
+      var evenDur = normalCount > 0 ? daySecMs / normalCount : 0; // 거리 합 0인 예외일용 균등 분할
       for (var k = 0; k < K; k++) {
         var mv = day.moves[k];
-        mv.dur = mv.long ? Math.max(perDur, LONG_MOVE_MIN_SEC * 1000) : perDur;
+        if (mv.long) {
+          mv.dur = Math.max(perDur, LONG_MOVE_MIN_SEC * 1000);
+        } else if (sumDist > 0) {
+          var dmKm = mv.a ? mv.a.dist : 0;
+          mv.dur = (isFinite(dmKm) && dmKm > 0) ? daySecMs * (dmKm / sumDist) : 0; // 0km 이동은 0ms로 즉시 스킵
+        } else {
+          mv.dur = evenDur;
+        }
+        if (!isFinite(mv.dur) || mv.dur < 0) mv.dur = 0; // NaN/Infinity/음수 절대 금지
         mv.start = c; mv.dayIdx = di; mv.inDay = k; mv.inDayCount = K; mv.moveIndex = moveIdx++;
         mv.dayStart = day.start; mv.dayDur = 0;
         list.push(mv);
@@ -1634,9 +1655,9 @@
     for (var i = 0; i < cols.length; i++) cols[i].setAttribute('aria-pressed', (p.mode === 'month' && cols[i].getAttribute('data-month') === p.month) ? 'true' : 'false');
   }
   function updateSpeedHint() {
-    // v17: 하루당 표시 시간(초) — 나라 이동(비행·≥500km)은 최소 3.0초
-    if (!state.moves || !state.moves.length) { speedHint.textContent = state.data ? '이동 기록 없음' : '하루 ' + state.daySec.toFixed(1) + '초 (이동수÷균등)'; return; }
-    speedHint.textContent = '하루 ' + state.daySec.toFixed(1) + '초 (이동수÷균등)';
+    // v18: 하루당 표시 시간(초) — 일반 이동은 거리 비례 분배, 나라 이동(비행·≥500km)은 최소 3.0초
+    if (!state.moves || !state.moves.length) { speedHint.textContent = state.data ? '이동 기록 없음' : '하루 ' + state.daySec.toFixed(1) + '초 (거리 비례)'; return; }
+    speedHint.textContent = '하루 ' + state.daySec.toFixed(1) + '초 (거리 비례)';
   }
   function syncPlayButton() {
     if (!btnPlay) return;
@@ -1653,7 +1674,7 @@
     var grp = document.querySelector('.ctrl-group.speed');
     if (grp) grp.setAttribute('aria-label', '재생 속도 — 하루당 ' + state.daySec.toFixed(1) + '초');
   }
-  // v17: 정수 텐스(1~100)를 적용 — 현재 이동·진행률을 유지한 채 하루 K건 균등 분할 dur를 다시 계산한다
+  // v18: 정수 텐스(1~100)를 적용 — 현재 이동·진행률을 유지한 채 하루 거리 비례 분배 dur를 다시 계산한다
   function applyDayTenths(t) {
     t = clampDayTenths(t);
     dayTenths = t;

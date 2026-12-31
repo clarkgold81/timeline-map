@@ -1291,7 +1291,7 @@
     var prevOff = zoomOff;
     zoomMult = next;
     zoomOff = Math.round(Math.log(zoomMult) / Math.LN2);
-    ZOOM_OUT = V9_ZOOM_OUT - zoomOff;
+    ZOOM_OUT = V9_ZOOM_OUT - 1.0 - zoomOff; // v15: 1× = v9보다 +1.0 레벨(2배) 확대
     if (zoomSel && parseFloat(zoomSel.value) !== zoomMult) zoomSel.value = String(zoomMult);
     try { window.localStorage.setItem(ZOOM_KEY, String(zoomMult)); } catch (e) {}
     camTargetZ = null;
@@ -1317,9 +1317,9 @@
     return !!(a && a.t1 > a.t0 && (a.mode === 'flight' || (a.dist || 0) >= LONG_MOVE_KM));
   }
   // ---- v10: 사용자 카메라 줌 배수 (자동 추적 바로 왼쪽 컨트롤) ----
-  // v13: 1× 기본을 v9 기준(ZOOM_OUT = 1.0, 2배 넓게)으로 원복 — 1×가 v12보다 2배(zoom -1.0) 넓다.
-  // 단계: 0.5× = ZOOM_OUT 2.0 (v9보다 2배 넓음), 1× = 기본 1.0 (v9 기준), 2× = 0.0 (v12의 1×),
-  //       4× = -1.0 (v12의 2×). 배수 = 2^(줌 레벨 오프셋), localStorage에 저장해 새로고침 후에도 유지한다.
+  // v15: v14의 모든 배수보다 정확히 +1.0 레벨(2배) 더 확대 — 1× 기본 = v12의 1×와 동일(ZOOM_OUT 0.0).
+  // 단계: 0.5× = ZOOM_OUT 1.0 (v14의 1×), 1× = 0.0 (v14의 2×), 2× = -1.0 (v14의 4×),
+  //       4× = -2.0. 배수 = 2^(줌 레벨 오프셋), localStorage에 저장해 새로고침 후에도 유지한다.
   var ZOOM_KEY = 'timeline-map.zoom.mult.v10';
   var ZOOM_PRESETS = [0.5, 1, 2, 4];
   var V9_ZOOM_OUT = 1.0;
@@ -1330,8 +1330,8 @@
       if (ZOOM_PRESETS.indexOf(saved) >= 0) { zoomMult = saved; zoomOff = Math.round(Math.log(saved) / Math.LN2); }
     } catch (e) {}
   })();
-  // 유효 줌아웃(v13): 0.5× = 2.0, 1× = 1.0(v9 기준), 2× = 0.0, 4× = -1.0
-  var ZOOM_OUT = V9_ZOOM_OUT - zoomOff; // 웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위
+  // 유효 줌아웃(v15): 0.5× = 1.0, 1× = 0.0, 2× = -1.0, 4× = -2.0
+  var ZOOM_OUT = V9_ZOOM_OUT - 1.0 - zoomOff; // 웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위
   // ---- 재생 속도에 맞춘 카메라 프로파일 ----
   // 속도가 빠를수록 줌을 넓게 잡아 짧은 도보·지하철이 지나갈 때마다 화면이 출렁이지 않게 한다.
   // v13: 카메라 배율은 이동 1회당 초(moveSec)에서 파생한다 — speed = 2 / moveSec
@@ -1358,21 +1358,22 @@
     for (i = 0; i < ZOOM_LIMITS.length; i++) { if (s <= ZOOM_LIMITS[i].maxSpeed) { p = ZOOM_LIMITS[i]; break; } }
     var day = state.period.mode === 'day';
     return {
-      // v13: p.cap은 v9(ZOOM_OUT = 1.0) 기준 값 → 1× 기본은 그대로, 사용자 배수만큼 zoomOff를 더한다
-      cap: Math.min(19, Math.max(1, (day ? p.cap + 1.5 : p.cap) + zoomOff)),
+      // v15: p.cap은 v9(ZOOM_OUT = 1.0) 기준 값 → v13/v14 대비 +1.0 레벨(2배) 확대 + 사용자 배수 zoomOff를 더한다
+      //  (기본 1초/이동: 0.5× 12 · 1× 13 · 2× 14 · 4× 15)
+      cap: Math.min(19, Math.max(1, (day ? p.cap + 1.5 : p.cap) + 1.0 + zoomOff)),
       zoomOutPerSec: p.zoomOutPerSec, zoomInPerSec: p.zoomInPerSec,
       tauZoomOut: p.tauZoomOut, tauZoomIn: p.tauZoomIn, zoomHyst: p.zoomHyst,
       tauPan: p.tauPan, panPerSec: p.panPerSec, panDead: p.panDead,
       flightAmp: p.flightAmp, flightEase: p.flightEase
     };
   }
-  // 비행 3단계 줌(v13): 출발 도시(1×: 10.5) → 크루즈(1×: 1.5~4.0, 0.5×는 한 단계 더 멀리, 2×·4×는 1× 크루즈로 클램프) → 도착 도시
+  // 비행 3단계 줌(v15: v13 대비 1× 모두 +1.0 레벨): 출발 도시(1×: 11.5) → 크루즈(1×: 2.5~5.0) → 도착 도시
   // 고속 재생에서는 크루즈 줌아웃 폭(flightAmp)을 줄이고 전환 구간을 넓혀 급격히 튕기지 않게 한다.
   function flightZoom(a, T, prof) {
     var p = (a.t1 > a.t0) ? (T - a.t0) / (a.t1 - a.t0) : 0.5;
     p = Math.max(0, Math.min(1, p));
     var km = a.dist || 0;
-    // v13: 1× 기준(v9와 동일). 0.5×는 한 단계 더 멀리, 2×·4×는 사용자 확대로 대권 아크가 잘리지 않게 1× 크루즈보다 더 확대하지 않는다
+    // v15: 0.5×는 한 단계 더 멀리, 2×·4×는 사용자 확대로 대권 아크가 잘리지 않게 1× 크루즈보다 더 확대하지 않는다
     var zcBase = Math.max(2.5, Math.min(5.0, 5.25 - km * 0.0003));
     var zc = zoomOff > 0 ? zcBase : Math.max(1, zcBase - ZOOM_OUT);
     var zCity = Math.min(11.5 - ZOOM_OUT, prof.cap);
@@ -1663,7 +1664,7 @@
       map.setView([b.minLat, b.minLng], 15 - ZOOM_OUT, { animate: false });
     } else {
       map.fitBounds([[b.minLat, b.minLng], [b.maxLat, b.maxLng]], { padding: [46, 46], maxZoom: 15, animate: false });
-      // ZOOM_OUT(v13: 0.5× 2.0 · 1× 기본 1.0 · 2× 0.0 · 4× -1.0)만큼 맞춤 줌을 이동
+      // ZOOM_OUT(v15: 0.5× 1.0 · 1× 기본 0.0 · 2× -1.0 · 4× -2.0)만큼 맞춤 줌을 이동
       map.setView(map.getCenter(), Math.max(map.getMinZoom(), map.getZoom() - ZOOM_OUT), { animate: false });
     }
     camDriving = false;

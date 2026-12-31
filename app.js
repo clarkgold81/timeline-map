@@ -1119,10 +1119,11 @@
     var dt = Math.min(120, now - lastNow); lastNow = now;
     var span = state.domain.t1 - state.domain.t0;
     var rate = span / (baseDuration() / state.speed);
-    // 시네마틱 비행: FLYING 구간에서는 시간을 천천히 흘려 보내
-    // 출발지 줌아웃 → 대권 아크 크루즈 → 도착지 줌인을 눈으로 따라갈 수 있게 한다 (2초/일에서 약 2.2초)
+    // 시네마틱 나라 이동: 비행(FLYING)과 장거리(≥500km) 이동 구간에서는 시간을 천천히 흘려 보내
+    // 출발지 줌아웃 → 대권 아크 크루즈 → 도착지 줌인을 눈으로 따라갈 수 있게 한다
+    // (v8: 기존 대비 ×4 — 기본 1초/일에서 비행 1편 약 6.2초, 2초/일 약 8.8초)
     var fa = actAtTime(state.t);
-    if (fa && fa.mode === 'flight' && fa.t1 > fa.t0) {
+    if (isLongMove(fa)) {
       var shotMs = flightShotMs(state.speed || 2);
       var wantRate = (fa.t1 - fa.t0) / shotMs;
       if (wantRate < rate) rate = wantRate;
@@ -1131,11 +1132,13 @@
     var ended = false;
     if (state.t >= state.domain.t1) { state.t = state.domain.t1; stopPlayback(); ended = true; }
     updateTimeUI();
-    drawCanvas();
     if (ended) {
+      drawCanvas();
       if (state.follow) fitPeriod(); // 재생이 끝나면 전체 기간 뷰로 복귀
     } else {
+      // 자동 추적: 카메라를 먼저 현재 위치 정중앙에 맞춘 뒤 그린다 → 커서가 항상 정확히 화면 중앙에 그려진다.
       smoothCamera(dt);
+      drawCanvas();
     }
     if (state.playing) rafId = requestAnimationFrame(tick);
   }
@@ -1145,10 +1148,18 @@
     btnFollow.setAttribute('aria-pressed', state.follow ? 'true' : 'false');
     camTargetZ = null;
   }
-  // 비행 연출 길이(ms). 0.5초/일 이하의 빠른 재생에서도 크루즈 줌 보간을 눈으로 따라갈 수 있게 최소 1.4초를 보장한다.
+  // 나라 간 이동 = 비행(FLYING/IN_FLIGHT) 또는 500km 이상 장거리 세그먼트.
+  // 이 구간은 재생 시간을 늘려 천천히 보여 준다(도보·지하철·국내 이동은 그대로).
+  var LONG_MOVE_KM = 500;
+  function isLongMove(a) {
+    return !!(a && a.t1 > a.t0 && (a.mode === 'flight' || (a.dist || 0) >= LONG_MOVE_KM));
+  }
+  // 비행·장거리 이동 연출 길이(ms). v7 대비 ×4: 기본 1초/일 약 6.2초, 2초/일 약 8.8초, 4초/일 약 12.4초,
+  // 0.5초/일·0.2초/일은 최소 5.6초를 보장한다(빠른 재생에서도 크루즈 줌 보간을 눈으로 따라갈 수 있게).
+  var LONG_MOVE_SCALE = 4;
   function flightShotMs(speed) {
     var s = speed || 2;
-    return Math.max(s <= 1 ? 650 : 1400, 2200 / Math.sqrt(s));
+    return LONG_MOVE_SCALE * Math.max(s <= 1 ? 650 : 1400, 2200 / Math.sqrt(s));
   }
   // ---- 기본 화면 2배 더 멀리 (웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위) ----
   var ZOOM_OUT = 1.0;
@@ -1219,15 +1230,16 @@
   }
   var camDriving = false; // 우리가 setView로 움직이는 중인지(사용자 조작과 구분)
   var camTargetZ = null;  // 히스테리시스가 적용된 줌 목표
-  // 시네마틱 자동 추적 카메라(모든 데이터셋 공통): 재생 중 현재 위치를 부드럽게 따라가며
+  // 시네마틱 자동 추적 카메라(모든 데이터셋 공통): 재생 중 현재 위치를 항상 화면 정중앙에 고정하고,
   // 이동수단·거리·비행 진행도·재생 속도에 맞춰 줌인·줌아웃한다. Leaflet 애니메이션을 예약하지 않으므로
   // 일시정지·기간 전환 직후에 카메라가 튀는 일이 없다.
   function smoothCamera(dt) {
     if (!state.follow || !state.playing) return;
-    var cur = state.cursor;
+    // 이번 프레임 시각의 현재 위치(지도 컨테이너 정중앙에 놓을 좌표)
+    var cur = computeCursor(state.t, state.domain);
     if (!cur || cur.lat == null) return;
+    state.cursor = cur;
     var prof = camProfile();
-    var size = map.getSize();
     var c = map.getCenter();
     var z = map.getZoom();
 
@@ -1248,45 +1260,14 @@
     var nZ = z + dZ;
     if (Math.abs(nZ - tz) < 0.01) nZ = tz;
 
-    // --- 2) 팬: 커서를 화면 중앙 쪽으로 끌어당기되 데드존 밖에 있을 때만, 최대 팬 속도로 제한 ---
+    // --- 2) 팬: 자동 추적 중에는 현재 위치를 항상 지도 화면 정중앙에 고정 ---
+    // 데드존·커서 앵커·팬 지연(tauPan)/최대 팬 속도 제한 없이 매 프레임 중심 = 현재 위치.
+    // (경도는 현재 중심과 가장 가까운 ±360 사본으로 이어 붙여 날짜변경선에서도 튀지 않게 한다)
     var tgtLng = cur.lng;
     while (tgtLng - c.lng > 180) tgtLng -= 360;
     while (tgtLng - c.lng < -180) tgtLng += 360;
-    var curPt = map.latLngToContainerPoint([cur.lat, tgtLng]);
-    var ex = curPt.x - size.x / 2, ey = curPt.y - size.y / 2;
-    var deadX = size.x * 0.5 * prof.panDead, deadY = size.y * 0.5 * prof.panDead;
-    var tx = 0, ty = 0;
-    if (Math.abs(ex) > deadX) tx = ex - (ex > 0 ? deadX : -deadX);
-    if (Math.abs(ey) > deadY) ty = ey - (ey > 0 ? deadY : -deadY);
-    var onScreen = Math.abs(ex) <= size.x * 0.51 && Math.abs(ey) <= size.y * 0.51;
-    var zoomIn = nZ >= z - 1e-6;
-    // 확대 중이거나 커서가 화면 안이면 줌을 커서 위치에 앵커(화면에서 커서가 튀지 않게).
-    // 축소 중 + 화면 밖 커서만 앵커 없이(화면 밖 먼 점에 앵커하면 축소 때 중심이 반대편으로 날아간다).
-    var anchor = onScreen || zoomIn;
-    var distRatio = Math.max(Math.abs(ex) / (size.x * 0.5), Math.abs(ey) / (size.y * 0.5));
-    var kc = 1 - Math.exp(-dt / prof.tauPan);
-    var mvx = tx * kc, mvy = ty * kc;
-    var maxPan = prof.panPerSec * Math.sqrt(size.x * size.y) * dt / 1000;
-    if (!onScreen) {
-      // 화면 밖 먼 커서: 거리에 비례해 더 빠르게 따라잡되(약 0.3초에 화면 안으로), 한 프레임에 화면 1.2개를 넘지 않게
-      var distPx = Math.sqrt(ex * ex + ey * ey);
-      maxPan = Math.max(maxPan, Math.min(distPx / 18, size.x * 1.2));
-    }
-    var mlen = Math.sqrt(mvx * mvx + mvy * mvy);
-    if (mlen > maxPan && mlen > 0) { mvx *= maxPan / mlen; mvy *= maxPan / mlen; }
-    var nc;
-    if (anchor) {
-      // 커서가 이번 프레임에 놓일 화면 위치(중심 기준 픽셀)를 기준으로 줌을 앵커한다
-      // → 확대·축소 중에도 커서가 화면에서 튀지 않고, 줌인은 커서 쪽으로 자연스럽게 모인다.
-      var nex = ex - mvx, ney = ey - mvy;
-      var pp = map.project([cur.lat, tgtLng], nZ);
-      nc = map.unproject(pp.subtract([nex, ney]), nZ);
-    } else {
-      // 축소 중 + 화면 밖: 현재 줌 픽셀 기준으로 최대 팬 속도만큼만 중심을 옮긴다
-      nc = map.containerPointToLatLng([size.x / 2 + mvx, size.y / 2 + mvy]);
-    }
     camDriving = true;
-    map.setView(nc, nZ, { animate: false });
+    map.setView([cur.lat, tgtLng], nZ, { animate: false });
     camDriving = false;
   }
 

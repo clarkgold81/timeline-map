@@ -515,7 +515,107 @@
     }
   }
 
-  var tileBusy = false, tileExtra = [];
+  // ---- 깜박임 방지 타일 레이어 ----
+  // Leaflet 기본 GridLayer는 줌 레벨이 바뀔 때마다 (1) 아직 로딩 중인 다른 레벨 타일을 취소·삭제하고
+  // (2) 이전 레벨 타일을 새 타일이 다 오기 전에 정리(prune)해 버려서, 빠르게 확대·축소하면 지도가
+  // 까맣게 비는 순간이 생긴다. 새 레벨 타일이 화면에 다 차기 전까지는 이전 레벨 타일을 스케일만 맞춰
+  // 그대로 밑에 깔아 두고, 다 채워지면 그때 정리한다 → 확대·축소 중 빈 화면 0프레임.
+  var KeepTileLayer = L.TileLayer.extend({
+    // Leaflet Map._resetView는 setView(animate:false)마다 'viewprereset'을 쏘고, GridLayer는 그걸 받아
+    // _invalidateAll()로 모든 타일·레벨을 지워 버린다. 우리 카메라는 매 프레임 setView를 부르므로
+    // 그대로 두면 매 프레임 타일이 전부 새로 만들어져(까맣게 백지 → 다시 요청) 반짝인다.
+    // viewreset 뒤의 _setView가 필요한 타일만 증분으로 채우므로 전체 무효화는 하지 않는다.
+    _invalidateAll: function () { /* 전체 타일 무효화 금지 (프레임마다 새로 만들지 않는다) */ },
+    _abortLoading: function () { /* 로딩 중인 이전 레벨 타일도 버리지 않는다 */ },
+    // 타일 레벨 전환 스로틀: 빠른 확대·축소 중에 매 프레임 타일 레벨을 갈아타면 요청 폭주 → 도착 전에
+    // 이전 요청이 취소돼 빈 화면이 생긴다. 레벨은 잠시 유지(스케일만 맞춰 표시)하고, 1~2단계 넘거나
+    // 줌이 멈추면 그때 새 레벨로 넘어간다.
+    _setView: function (center, zoom, noPrune, noUpdate) {
+      var now = +new Date();
+      if (this._lastZoom === undefined) this._lastZoom = zoom;
+      if (Math.abs(zoom - this._lastZoom) > 0.015) { this._lastZoomMove = now; this._lastZoom = zoom; }
+      var target = Math.round(zoom);
+      var clamped = (this.options.maxZoom !== undefined && target > this.options.maxZoom) || (this.options.minZoom !== undefined && target < this.options.minZoom) ? undefined : this._clampZoom(target);
+      if (this._tileZoom !== undefined && clamped !== undefined && clamped !== this._tileZoom && !noUpdate) {
+        var hold = this.options.levelHoldMs || 0;
+        var sinceSwitch = now - (this._lastLevelSwitch || 0);
+        var jump = Math.abs(clamped - this._tileZoom);
+        if (hold && sinceSwitch < hold && jump <= 2) {
+          this._setZoomTransforms(center, zoom);
+          this._scheduleLevelCheck(hold - sinceSwitch + 30);
+          return;
+        }
+        this._lastLevelSwitch = now;
+      } else if (this._tileZoom === undefined) {
+        this._lastLevelSwitch = now;
+      }
+      L.TileLayer.prototype._setView.call(this, center, zoom, noPrune, noUpdate);
+    },
+    _scheduleLevelCheck: function (ms) {
+      var self = this;
+      if (this._levelTimer) return;
+      this._levelTimer = setTimeout(function () {
+        self._levelTimer = 0;
+        if (self._map) { try { self._resetView(); } catch (e) {} }
+      }, Math.max(30, ms));
+    },
+    // 기본 _updateOpacity는 '현재(current)' 타일만 페이드 인 한다. 줌 전환 중 밑에 유지하는
+    // 이전 레벨 타일은 로드되는 즉시 불투명하게 보여 줘야 새 타일이 도착하기 전까지 화면이 빈다.
+    _updateOpacity: function () {
+      var tile, now = +new Date(), fading = false, opaque = false;
+      for (tile in this._tiles) {
+        var s = this._tiles[tile];
+        if (!s.loaded) continue;
+        if (s.current) {
+          var o = Math.min(1, (now - s.loaded) / 200);
+          s.el.style.opacity = o;
+          if (o < 1) fading = true;
+          else if (s.active) opaque = true;
+          else s.active = true;
+        } else {
+          s.el.style.opacity = 1;
+        }
+      }
+      if (opaque && !this._noPrune) this._pruneTiles();
+      if (fading) this._fadeFrame = requestAnimationFrame(this._updateOpacity.bind(this));
+    },
+    _pruneTiles: function () {
+      if (!this._map) return;
+      var z = this._map.getZoom();
+      if (z > this.options.maxZoom || z < this.options.minZoom) { this._removeAllTiles(); return; }
+      var tz = this._tileZoom;
+      if (tz === undefined) return;
+      var k, t, pending = 0;
+      for (k in this._tiles) { t = this._tiles[k]; if (t.current && t.coords.z === tz && !t.loaded) pending++; }
+      for (k in this._tiles) this._tiles[k].retain = this._tiles[k].current;
+      if (pending > 0) {
+        // 새 레벨 타일이 아직 다 안 왔을 때: 근처 레벨(±3)의 로드된 타일을 스케일만 맞춰 밑에 깔아 둔다
+        // (너무 동떨어진 옛 레벨은 글자가 거대하게 확대돼 보이므로 남기지 않는다)
+        for (k in this._tiles) {
+          t = this._tiles[k];
+          if (!t.retain && t.loaded && Math.abs(t.coords.z - tz) <= 3) t.retain = true;
+        }
+      }
+      for (k in this._tiles) if (!this._tiles[k].retain) this._removeTile(k);
+    }
+  });
+
+  // 항상 깔려 있는 저줌 베이스(줌 4 타일을 확대해 표시) — 어떤 확대·축소 순간에도 바탕이 비지 않는다.
+  // 전 세계가 줌 4 기준 16×16장뿐이라 한 번 받아 두면 타일 요청이 거의 없다. (줌 2로 더 낮추면 확대 배율이
+  // 커져 모바일·소프트웨어 래스터에서 프레임이 떨어져서 줌 4가 적정선)
+  var UNDERLAY_URL = ESRI + 'Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
+  var tileBusy = false, tileExtra = [], underLayer = null;
+  var TILE_COMMON = { keepBuffer: 6, updateWhenZooming: true, updateWhenIdle: true, updateInterval: 250, levelHoldMs: 200 };
+  function ensureUnderlay() {
+    if (underLayer || !map) return;
+    underLayer = new KeepTileLayer(UNDERLAY_URL, {
+      crossOrigin: 'anonymous', minZoom: 1, maxZoom: 19, maxNativeZoom: 4, zIndex: 1, className: 'tl-underlay',
+      keepBuffer: 4, updateWhenZooming: true, updateWhenIdle: true, updateInterval: 250, levelHoldMs: 0
+    });
+    underLayer.on('tileerror', function () {});
+    underLayer.addTo(map);
+  }
+
   function clearTiles() {
     if (tileLayer) { try { map.removeLayer(tileLayer); } catch (e) {} tileLayer = null; }
     for (var i = 0; i < tileExtra.length; i++) { try { map.removeLayer(tileExtra[i]); } catch (e) {} }
@@ -541,21 +641,25 @@
   function setTileStyle(kind) {
     if (!map) return;
     if (!TILE_DEFS[kind]) kind = 'osm';
+    ensureUnderlay();
     clearTiles();
     var def = TILE_DEFS[kind];
     tileStyle = kind;
     tileErr = 0; tileOk = 0;
-    var opts = { crossOrigin: 'anonymous', minZoom: 1, maxZoom: 19, attribution: def.attribution };
+    var opts = { crossOrigin: 'anonymous', minZoom: 1, maxZoom: 19, zIndex: 2, attribution: def.attribution };
+    for (var tk in TILE_COMMON) opts[tk] = TILE_COMMON[tk];
     if (def.baseOpts) for (var k in def.baseOpts) opts[k] = def.baseOpts[k];
-    tileLayer = L.tileLayer(def.base, opts);
+    tileLayer = new KeepTileLayer(def.base, opts);
     tileLayer.on('tileload', function () { tileOk++; });
     tileLayer.on('tileerror', function () { onTileError(kind); });
     tileLayer.addTo(map);
     if (def.extra) {
       def.extra.forEach(function (ex) {
         var eo = { crossOrigin: 'anonymous', minZoom: 1, maxZoom: 19 };
+        for (var tk2 in TILE_COMMON) eo[tk2] = TILE_COMMON[tk2];
+        eo.keepBuffer = 4;
         if (ex.opts) for (var q in ex.opts) eo[q] = ex.opts[q];
-        var l = L.tileLayer(ex.url, eo);
+        var l = new KeepTileLayer(ex.url, eo);
         l.on('tileerror', function () {});
         l.addTo(map);
         tileExtra.push(l);
@@ -736,6 +840,22 @@
     }
   }
 
+  // ---- 최근 동선 꼬리(trail): 재생 중 마지막 약 0.8초(벽시계) 동안 커서가 지나온 자리 ----
+  var trailPts = [];
+  var TRAIL_MS = 800;
+  function updateTrail(cur) {
+    var now = performance.now();
+    if (!state.playing || !cur || cur.lat == null) { if (trailPts.length) trailPts.length = 0; return; }
+    var last = trailPts.length ? trailPts[trailPts.length - 1] : null;
+    if (!last || Math.abs(last.lat - cur.lat) > 1e-7 || Math.abs(last.lng - cur.lng) > 1e-7) {
+      trailPts.push({ lat: cur.lat, lng: cur.lng, t: now });
+    } else {
+      last.t = now;
+    }
+    while (trailPts.length && now - trailPts[0].t > TRAIL_MS) trailPts.shift();
+    if (trailPts.length > 48) trailPts.splice(0, trailPts.length - 48);
+  }
+
   function drawCanvas() {
     if (!map || !canvas || !state.data) return;
     var _d0 = performance.now();
@@ -775,6 +895,7 @@
     state.cursor = computeCursor(T, dom);
     var cur = state.cursor;
     var activeAct = cur && cur.kind === 'act' ? cur.act : null;
+    updateTrail(cur);
 
     // ---- 1) 이동 경로: 이동수단별로 Path2D 하나에 모아 한 번씩 stroke ----
     var paths = {};
@@ -884,21 +1005,58 @@
       }
     }
 
-    // ---- 3) 현재 위치 커서 ----
+    // ---- 2.5) 최근 동선 꼬리(trail): 재생 중 방금 지나온 자리를 꼬리처럼 빛나게 ----
+    if (trailPts.length >= 2 && cur && cur.lat != null) {
+      ctx.save();
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      var tcol = cur.mode && MODE_MAP[cur.mode] ? MODE_MAP[cur.mode].color : '#FFD166';
+      var tnow = performance.now();
+      for (var ti = 1; ti < trailPts.length; ti++) {
+        var tp0 = trailPts[ti - 1], tp1 = trailPts[ti];
+        var age = 1 - (tnow - tp1.t) / TRAIL_MS;
+        if (age <= 0) continue;
+        if (age > 1) age = 1;
+        var l0 = tp0.lng;
+        while (l0 - tp1.lng > 180) l0 -= 360;
+        while (l0 - tp1.lng < -180) l0 += 360;
+        projShift = shiftFor(tp1.lng);
+        var ta = proj(tp0.lat, l0), tb = proj(tp1.lat, tp1.lng);
+        ctx.strokeStyle = tcol;
+        ctx.globalAlpha = 0.12 + 0.5 * age;
+        ctx.lineWidth = 2.2 + 6.5 * age;
+        ctx.beginPath(); ctx.moveTo(ta.x, ta.y); ctx.lineTo(tb.x, tb.y); ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.globalAlpha = 0.15 + 0.65 * age;
+        ctx.lineWidth = 0.8 + 1.6 * age;
+        ctx.beginPath(); ctx.moveTo(ta.x, ta.y); ctx.lineTo(tb.x, tb.y); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // ---- 3) 현재 위치 커서: 은은한 글로우 + 선명한 흰 테두리 + 파동 ----
     if (cur && cur.lat != null) {
       projShift = shiftFor(cur.lng);
       var cp = proj(cur.lat, cur.lng);
       var ccol = cur.mode && MODE_MAP[cur.mode] ? MODE_MAP[cur.mode].color : '#FFD166';
+      // 이동수단 색 글로우
+      var cglow = ctx.createRadialGradient(cp.x, cp.y, 0, cp.x, cp.y, 26);
+      cglow.addColorStop(0, hexA(ccol, 0.5));
+      cglow.addColorStop(0.45, hexA(ccol, 0.2));
+      cglow.addColorStop(1, hexA(ccol, 0));
+      ctx.beginPath(); ctx.fillStyle = cglow; ctx.arc(cp.x, cp.y, 26, 0, TAU); ctx.fill();
       if (state.playing) {
         var ph = (performance.now() % 1400) / 1400;
-        ctx.beginPath(); ctx.arc(cp.x, cp.y, 8 + ph * 20, 0, TAU);
-        ctx.strokeStyle = hexA(ccol, +(0.65 * (1 - ph)).toFixed(3)); ctx.lineWidth = 2.5; ctx.stroke();
+        ctx.beginPath(); ctx.arc(cp.x, cp.y, 11 + ph * 22, 0, TAU);
+        ctx.strokeStyle = hexA(ccol, +(0.8 * (1 - ph)).toFixed(3)); ctx.lineWidth = 3; ctx.stroke();
       }
+      // 어두운 받침 → 흰 테두리 → 이동수단 색 심지
+      ctx.beginPath(); ctx.arc(cp.x, cp.y, 12.5, 0, TAU);
+      ctx.fillStyle = 'rgba(6,10,16,.5)'; ctx.fill();
       ctx.beginPath(); ctx.arc(cp.x, cp.y, 10, 0, TAU);
-      ctx.fillStyle = hexA(ccol, 0.22); ctx.fill();
-      ctx.beginPath(); ctx.arc(cp.x, cp.y, 5.2, 0, TAU);
       ctx.fillStyle = '#ffffff'; ctx.fill();
-      ctx.lineWidth = 2.4; ctx.strokeStyle = ccol; ctx.stroke();
+      ctx.lineWidth = 1.6; ctx.strokeStyle = 'rgba(6,10,16,.85)'; ctx.stroke();
+      ctx.beginPath(); ctx.arc(cp.x, cp.y, 5.8, 0, TAU);
+      ctx.fillStyle = ccol; ctx.fill();
     }
 
     updateHudCursor(cur);
@@ -931,6 +1089,7 @@
     if (!state.data) return;
     if (state.t >= state.domain.t1 - 1) state.t = periodStartT();
     state.playing = true;
+    camTargetZ = null;
     lastNow = 0;
     btnPlay.classList.add('playing');
     btnPlay.setAttribute('aria-label', '일시정지');
@@ -940,6 +1099,7 @@
     state.playing = false;
     btnPlay.classList.remove('playing');
     btnPlay.setAttribute('aria-label', '재생');
+    if (trailPts.length) { trailPts.length = 0; scheduleDraw(); }
   }
   function actAtTime(T) {
     var d = state.data;
@@ -963,7 +1123,7 @@
     // 출발지 줌아웃 → 대권 아크 크루즈 → 도착지 줌인을 눈으로 따라갈 수 있게 한다 (1×에서 약 2.2초)
     var fa = actAtTime(state.t);
     if (fa && fa.mode === 'flight' && fa.t1 > fa.t0) {
-      var shotMs = Math.max(650, 2200 / Math.sqrt(state.speed || 1));
+      var shotMs = flightShotMs(state.speed || 1);
       var wantRate = (fa.t1 - fa.t0) / shotMs;
       if (wantRate < rate) rate = wantRate;
     }
@@ -983,70 +1143,147 @@
   function setFollow(on) {
     state.follow = !!on;
     btnFollow.setAttribute('aria-pressed', state.follow ? 'true' : 'false');
+    camTargetZ = null;
   }
-  // 비행 3단계 줌: 출발 도시(≈11.5) → 크루즈(거리에 비례해 2.5~5.0) → 도착 도시(≈11.5)
-  function flightZoom(a, T) {
+  // 비행 연출 길이(ms). 4× 이상에서도 크루즈 줌 보간을 눈으로 따라갈 수 있게 최소 1초를 보장한다.
+  function flightShotMs(speed) {
+    var s = speed || 1;
+    return Math.max(s <= 1 ? 650 : 1400, 2200 / Math.sqrt(s));
+  }
+  // ---- 재생 속도에 맞춘 카메라 프로파일 ----
+  // 속도가 빠를수록 줌을 넓게 잡아 짧은 도보·지하철이 지나갈 때마다 화면이 출렁이지 않게 한다.
+  //  · 0.5× / 1× : 기존 시네마틱 그대로 (도시 z15, 비행 크루즈 z2.5~5)
+  //  · 2×         : 도시 줌 상한 13.0 (약 1~1.5단계 넓게)
+  //  · 4×         : 도시 줌 상한 11.7 (2~3단계 넓게)
+  //  · 10×        : 도시 줌 상한 10.6 (3~4단계 넓게)
+  //  · 하루 보기   : 가까이 볼 수 있게 상한 +1.5 완화
+  // 0.5× / 1× 은 비행 줌아웃까지 기존 연출을 그대로 두기 위해 줌 변화 속도 제한을 사실상 걸지 않는다.
+  var ZOOM_LIMITS = [
+    { maxSpeed: 1, cap: 15.5, zoomOutPerSec: 30, zoomInPerSec: 30, tauZoomOut: 400, tauZoomIn: 320, zoomHyst: 0.25, tauPan: 240, panPerSec: 3.0, panDead: 0.08, flightAmp: 1.0, flightEase: 0.20 },
+    { maxSpeed: 2, cap: 13.0, zoomOutPerSec: 7, zoomInPerSec: 7, tauZoomOut: 460, tauZoomIn: 360, zoomHyst: 0.5, tauPan: 300, panPerSec: 1.8, panDead: 0.24, flightAmp: 0.9, flightEase: 0.25 },
+    { maxSpeed: 4, cap: 11.7, zoomOutPerSec: 4.5, zoomInPerSec: 5.0, tauZoomOut: 540, tauZoomIn: 420, zoomHyst: 0.75, tauPan: 400, panPerSec: 1.0, panDead: 0.42, flightAmp: 0.8, flightEase: 0.30 },
+    { maxSpeed: Infinity, cap: 10.6, zoomOutPerSec: 3.5, zoomInPerSec: 4.0, tauZoomOut: 640, tauZoomIn: 480, zoomHyst: 0.9, tauPan: 560, panPerSec: 0.6, panDead: 0.55, flightAmp: 0.75, flightEase: 0.30 }
+  ];
+  function camProfile() {
+    var s = state.speed || 1, i, p = ZOOM_LIMITS[ZOOM_LIMITS.length - 1];
+    for (i = 0; i < ZOOM_LIMITS.length; i++) { if (s <= ZOOM_LIMITS[i].maxSpeed) { p = ZOOM_LIMITS[i]; break; } }
+    var day = state.period.mode === 'day';
+    return {
+      cap: day ? p.cap + 1.5 : p.cap,
+      zoomOutPerSec: p.zoomOutPerSec, zoomInPerSec: p.zoomInPerSec,
+      tauZoomOut: p.tauZoomOut, tauZoomIn: p.tauZoomIn, zoomHyst: p.zoomHyst,
+      tauPan: p.tauPan, panPerSec: p.panPerSec, panDead: p.panDead,
+      flightAmp: p.flightAmp, flightEase: p.flightEase
+    };
+  }
+  // 비행 3단계 줌: 출발 도시(min(11.5, 상한)) → 크루즈(거리에 비례해 2.5~5.0) → 도착 도시.
+  // 고속 재생에서는 크루즈 줌아웃 폭(flightAmp)을 줄이고 전환 구간을 넓혀 급격히 튕기지 않게 한다.
+  function flightZoom(a, T, prof) {
     var p = (a.t1 > a.t0) ? (T - a.t0) / (a.t1 - a.t0) : 0.5;
     p = Math.max(0, Math.min(1, p));
     var km = a.dist || 0;
     var zc = Math.max(2.5, Math.min(5.0, 5.25 - km * 0.0003));
-    var zCity = 11.5;
-    var e = 0.2, f;
+    var zCity = Math.min(11.5, prof.cap);
+    var zCruise = zCity - (zCity - Math.min(zc, zCity)) * prof.flightAmp;
+    var e = prof.flightEase, f;
     if (p < e) f = p / e;
     else if (p > 1 - e) f = (1 - p) / e;
     else f = 1;
     f = f * f * (3 - 2 * f);
-    return zCity + (zc - zCity) * f;
+    return zCity + (zCruise - zCity) * f;
   }
-  function desiredZoom(cur, T) {
+  function desiredZoom(cur, T, prof) {
+    prof = prof || camProfile();
     if (!cur) return null;
-    if (cur.kind === 'visit') return 15;
-    if (cur.kind === 'idle') return 14.5;
+    if (cur.kind === 'visit') return Math.min(15, prof.cap);
+    if (cur.kind === 'idle') return Math.min(14.5, prof.cap);
     if (cur.act) {
-      var a = cur.act, km = a.dist || 0;
+      var a = cur.act, km = a.dist || 0, z;
       switch (a.mode) {
-        case 'flight': return flightZoom(a, T);
-        case 'train': return km > 60 ? 11.5 : 12.4;
-        case 'subway': return km > 15 ? 11.8 : 12.6;
-        case 'bus': return km > 20 ? 11.7 : 12.8;
-        case 'car': case 'moto': return km > 45 ? 11.8 : (km > 8 ? 12.8 : 13.5);
-        case 'cycling': return 13.6;
-        case 'walking': return 15.0;
-        case 'running': return 14.5;
-        default: return 14.0;
+        case 'flight': return flightZoom(a, T, prof);
+        case 'train': z = km > 60 ? 11.5 : 12.4; break;
+        case 'subway': z = km > 15 ? 11.8 : 12.6; break;
+        case 'bus': z = km > 20 ? 11.7 : 12.8; break;
+        case 'car': case 'moto': z = km > 45 ? 11.8 : (km > 8 ? 12.8 : 13.5); break;
+        case 'cycling': z = 13.6; break;
+        case 'walking': z = 15.0; break;
+        case 'running': z = 14.5; break;
+        default: z = 14.0;
       }
+      return Math.min(z, prof.cap);
     }
-    return 14.5;
+    return Math.min(14.5, prof.cap);
   }
   var camDriving = false; // 우리가 setView로 움직이는 중인지(사용자 조작과 구분)
+  var camTargetZ = null;  // 히스테리시스가 적용된 줌 목표
   // 시네마틱 자동 추적 카메라(모든 데이터셋 공통): 재생 중 현재 위치를 부드럽게 따라가며
-  // 이동수단·거리·비행 진행도에 맞춰 줌인·줌아웃한다. Leaflet 애니메이션을 예약하지 않으므로
+  // 이동수단·거리·비행 진행도·재생 속도에 맞춰 줌인·줌아웃한다. Leaflet 애니메이션을 예약하지 않으므로
   // 일시정지·기간 전환 직후에 카메라가 튀는 일이 없다.
   function smoothCamera(dt) {
     if (!state.follow || !state.playing) return;
     var cur = state.cursor;
     if (!cur || cur.lat == null) return;
+    var prof = camProfile();
     var size = map.getSize();
     var c = map.getCenter();
     var z = map.getZoom();
-    var wantZ = desiredZoom(cur, state.t);
+
+    // --- 1) 줌: 속도별 상한 + 히스테리시스 + 지수 감쇠 + 최대 변화 속도 제한 ---
+    // 비행은 궤적 전체가 보이도록 크루즈까지 부드럽게 줌아웃해야 하므로, 비행 구간에서는 히스테리시스와
+    // 줌 변화 속도 제한을 풀고(촬영 길이로 속도를 조절) 도시 줌 상한만 그대로 적용한다.
+    var isFlight = !!(cur.act && cur.act.mode === 'flight');
+    var wantZ = desiredZoom(cur, state.t, prof);
     if (wantZ == null) wantZ = z;
+    var hyst = isFlight ? Math.min(prof.zoomHyst, 0.2) : prof.zoomHyst;
+    if (camTargetZ === null) camTargetZ = wantZ;
+    else if (Math.abs(wantZ - camTargetZ) > hyst) camTargetZ = wantZ;
+    var tz = camTargetZ;
+    var tauZ = tz < z ? (isFlight ? Math.min(prof.tauZoomOut, 360) : prof.tauZoomOut) : (isFlight ? Math.min(prof.tauZoomIn, 320) : prof.tauZoomIn);
+    var dZ = (tz - z) * (1 - Math.exp(-dt / tauZ));
+    var maxUp = (isFlight ? 30 : prof.zoomInPerSec) * dt / 1000, maxDown = (isFlight ? 30 : prof.zoomOutPerSec) * dt / 1000;
+    if (dZ > maxUp) dZ = maxUp; else if (dZ < -maxDown) dZ = -maxDown;
+    var nZ = z + dZ;
+    if (Math.abs(nZ - tz) < 0.01) nZ = tz;
+
+    // --- 2) 팬: 커서를 화면 중앙 쪽으로 끌어당기되 데드존 밖에 있을 때만, 최대 팬 속도로 제한 ---
     var tgtLng = cur.lng;
     while (tgtLng - c.lng > 180) tgtLng -= 360;
     while (tgtLng - c.lng < -180) tgtLng += 360;
-    var kc = 1 - Math.exp(-dt / 240);
-    // 줌아웃은 조금 더 천천히(호흡), 줌인은 조금 더 빠르게 — 끊김 없는 영화적 카메라
-    var tauZ = wantZ < z ? 400 : 320;
-    var kz = 1 - Math.exp(-dt / tauZ);
-    var nLat = c.lat + (cur.lat - c.lat) * kc;
-    var nLng = c.lng + (tgtLng - c.lng) * kc;
-    var nZ = z + (wantZ - z) * kz;
-    if (Math.abs(nZ - wantZ) < 0.02) nZ = wantZ;
-    // 빠른 비행·순간이동으로 목표가 화면 밖으로 너무 멀어지면 바로 따라잡는다
-    var np = map.latLngToContainerPoint([nLat, nLng]);
-    if (Math.abs(np.x - size.x / 2) > size.x * 0.48 || Math.abs(np.y - size.y / 2) > size.y * 0.48) { nLat = cur.lat; nLng = tgtLng; }
+    var curPt = map.latLngToContainerPoint([cur.lat, tgtLng]);
+    var ex = curPt.x - size.x / 2, ey = curPt.y - size.y / 2;
+    var deadX = size.x * 0.5 * prof.panDead, deadY = size.y * 0.5 * prof.panDead;
+    var tx = 0, ty = 0;
+    if (Math.abs(ex) > deadX) tx = ex - (ex > 0 ? deadX : -deadX);
+    if (Math.abs(ey) > deadY) ty = ey - (ey > 0 ? deadY : -deadY);
+    var onScreen = Math.abs(ex) <= size.x * 0.51 && Math.abs(ey) <= size.y * 0.51;
+    var zoomIn = nZ >= z - 1e-6;
+    // 확대 중이거나 커서가 화면 안이면 줌을 커서 위치에 앵커(화면에서 커서가 튀지 않게).
+    // 축소 중 + 화면 밖 커서만 앵커 없이(화면 밖 먼 점에 앵커하면 축소 때 중심이 반대편으로 날아간다).
+    var anchor = onScreen || zoomIn;
+    var distRatio = Math.max(Math.abs(ex) / (size.x * 0.5), Math.abs(ey) / (size.y * 0.5));
+    var kc = 1 - Math.exp(-dt / prof.tauPan);
+    var mvx = tx * kc, mvy = ty * kc;
+    var maxPan = prof.panPerSec * Math.sqrt(size.x * size.y) * dt / 1000;
+    if (!onScreen) {
+      // 화면 밖 먼 커서: 거리에 비례해 더 빠르게 따라잡되(약 0.3초에 화면 안으로), 한 프레임에 화면 1.2개를 넘지 않게
+      var distPx = Math.sqrt(ex * ex + ey * ey);
+      maxPan = Math.max(maxPan, Math.min(distPx / 18, size.x * 1.2));
+    }
+    var mlen = Math.sqrt(mvx * mvx + mvy * mvy);
+    if (mlen > maxPan && mlen > 0) { mvx *= maxPan / mlen; mvy *= maxPan / mlen; }
+    var nc;
+    if (anchor) {
+      // 커서가 이번 프레임에 놓일 화면 위치(중심 기준 픽셀)를 기준으로 줌을 앵커한다
+      // → 확대·축소 중에도 커서가 화면에서 튀지 않고, 줌인은 커서 쪽으로 자연스럽게 모인다.
+      var nex = ex - mvx, ney = ey - mvy;
+      var pp = map.project([cur.lat, tgtLng], nZ);
+      nc = map.unproject(pp.subtract([nex, ney]), nZ);
+    } else {
+      // 축소 중 + 화면 밖: 현재 줌 픽셀 기준으로 최대 팬 속도만큼만 중심을 옮긴다
+      nc = map.containerPointToLatLng([size.x / 2 + mvx, size.y / 2 + mvy]);
+    }
     camDriving = true;
-    map.setView([nLat, nLng], nZ, { animate: false });
+    map.setView(nc, nZ, { animate: false });
     camDriving = false;
   }
 
@@ -1089,6 +1326,7 @@
   function setPeriod(period, opts) {
     opts = opts || {};
     stopPlayback();
+    camTargetZ = null;
     state.period = { mode: period.mode, month: period.month || '', day: period.day || '' };
     state.domain = domainFor(state.period);
     state.t = periodStartT();
@@ -1155,6 +1393,7 @@
   function fitPeriod() {
     var b = periodBounds();
     if (!b || !map) return;
+    camTargetZ = null;
     camDriving = true;
     if (b.maxLat - b.minLat < 0.0008 && b.maxLng - b.minLng < 0.0008) {
       map.setView([b.minLat, b.minLng], 15, { animate: false });
@@ -2004,6 +2243,7 @@
     for (i = 0; i < speedBtns.length; i++) {
       speedBtns[i].addEventListener('click', function () {
         state.speed = parseFloat(this.getAttribute('data-speed')) || 1;
+        camTargetZ = null;
         for (var k = 0; k < speedBtns.length; k++) speedBtns[k].setAttribute('aria-pressed', speedBtns[k] === this ? 'true' : 'false');
         updateSpeedHint();
       });
@@ -2100,6 +2340,12 @@
 
   window.__tl = {
     snapshot: snapshot,
+    tile: function () { return { base: tileLayer, extra: tileExtra, under: underLayer, map: map }; },
+    camera: function () {
+      if (!map) return null;
+      var c = map.getCenter();
+      return { zoom: map.getZoom(), lat: c.lat, lng: c.lng, targetZ: camTargetZ, cap: camProfile().cap, trail: trailPts.length };
+    },
     state: state,
     setPeriod: setPeriod,
     play: startPlayback,

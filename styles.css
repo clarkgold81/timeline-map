@@ -224,9 +224,9 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
 .backdrop{display:none}
 
 /* ---------- Map ---------- */
-.map-wrap{position:relative;min-width:0;min-height:0;overflow:hidden;background:#0a1220}
-#map{position:absolute;inset:0;background:#0a1220}
-.leaflet-container{background:#0a1220;font-family:var(--f-body)}
+.map-wrap{position:relative;min-width:0;min-height:0;overflow:hidden;background:#1b2026}
+#map{position:absolute;inset:0;background:#1b2026}
+.leaflet-container{background:#1b2026;font-family:var(--f-body)}
 .leaflet-tile-pane{filter:saturate(.95)}
 .tl-canvas{position:absolute;left:0;top:0;pointer-events:none;transition:opacity .12s}
 .tl-canvas.tl-hide{opacity:0}

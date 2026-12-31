@@ -119,13 +119,14 @@
     cursor: null,
     kmNow: 0,
     photos: [],
+    photoKeys: {},
     showPhotos: true,
     drawCount: 0,
     activeDay: ''
   };
 
   // ---------- DOM refs ----------
-  var app, dropzone, fileInput, photoInput, loadProgress, loadBarFill, loadText, photoInfo, uploadNote;
+  var app, dropzone, fileInput, photoInput, photoFolderInput, photoJsonInput, loadProgress, loadBarFill, loadText, photoInfo, uploadNote;
   var dataBadge, statGrid, periodLabel, modeBars, monthBars, topPlaces, dayList, dayCount, legend, sidebar;
   var hudDate, hudTime, hudMode, hudPlace, hudKm, timeLabel, scrubber, progLabel, speedHint;
   var btnPlay, btnAll, monthSel, daySel, btnFollow, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos;
@@ -1634,13 +1635,32 @@
   }
 
   // =====================================================================
-  // Photos (EXIF)
+  // Photos (EXIF) — 헤더 64KB만 읽는 경량 일괄 스캔 + 이어붙이기/중복제거 + 위치 JSON 저장·불러오기
   // =====================================================================
   var PHOTO_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3v12H4V7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+  var PHOTO_HEAD_BYTES = 65536; // 파일 맨 앞 64KB만 잘라 EXIF를 읽는다 (전체 파일 로드 금지)
+  var PHOTO_SCAN_LIMIT = 5000;  // 한 번에 고른 사진의 안전상한
+  var MAX_PHOTO_THUMBS = 40;    // 메모리 보호: 최근 40장만 썸네일(ObjectURL) 유지
+  var PHOTO_PIN_LIMIT = 250;    // 이보다 많으면 가벼운 원형 마커로 그린다
+
+  function isJpegFile(f) {
+    return /^image\/jpe?g$/i.test(f.type || '') || /\.jpe?g$/i.test(f.name || '');
+  }
+  // 중복 판별 키: (촬영시각 + 좌표) 또는 (파일명 + 크기)
+  function photoKeyOf(rec) {
+    if (rec.dateMs != null) return 't|' + rec.dateMs + '|' + rec.lat.toFixed(6) + '|' + rec.lng.toFixed(6);
+    return 'n|' + (rec.name || '') + '|' + (rec.size || 0);
+  }
 
   function photoPopup(p) {
     var wrap = document.createElement('div'); wrap.className = 'photo-pop';
-    var img = document.createElement('img'); img.src = p.url; img.alt = p.name || '사진'; wrap.appendChild(img);
+    if (p.url) {
+      var img = document.createElement('img'); img.src = p.url; img.alt = p.name || '사진'; wrap.appendChild(img);
+    } else {
+      var no = document.createElement('div'); no.className = 'pp-noimg';
+      no.textContent = '위치 정보만 저장된 사진 (미리보기 생략)';
+      wrap.appendChild(no);
+    }
     var d = document.createElement('div'); d.className = 'pp-date';
     d.textContent = p.dateMs ? fmtFullDateTime(p.dateMs) : '촬영 시각 정보 없음';
     wrap.appendChild(d);
@@ -1655,46 +1675,149 @@
     if (!photoLayer) return;
     photoLayer.clearLayers();
     if (!state.showPhotos) return;
-    var icon = L.divIcon({ className: 'photo-pin-wrap', html: '<div class="photo-pin">' + PHOTO_SVG + '</div>', iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -14] });
+    var usePin = state.photos.length <= PHOTO_PIN_LIMIT;
+    var icon = usePin ? L.divIcon({ className: 'photo-pin-wrap', html: '<div class="photo-pin">' + PHOTO_SVG + '</div>', iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -14] }) : null;
     state.photos.forEach(function (p) {
-      var m = L.marker([p.lat, p.lng], { icon: icon, keyboard: false, title: '사진' });
+      var m = usePin
+        ? L.marker([p.lat, p.lng], { icon: icon, keyboard: false, title: '사진' })
+        : L.circleMarker([p.lat, p.lng], { radius: 5, color: '#0a0e15', weight: 1.2, fillColor: '#4FA3FF', fillOpacity: 0.9 });
       m.bindPopup(function () { return photoPopup(p); }, { maxWidth: 220, className: 'photo-pop-wrap' });
       m.addTo(photoLayer);
     });
   }
 
+  function updatePhotoExport() {
+    var b = $('btnPhotoExport');
+    if (b) b.disabled = !state.photos.length;
+  }
+
   function handlePhotoFiles(fileList) {
-    var arr = Array.prototype.slice.call(fileList || []).slice(0, 500);
+    var arr = Array.prototype.slice.call(fileList || []);
     if (!arr.length) return;
+    var jpegs = arr.filter(isJpegFile);
+    var notJpeg = arr.length - jpegs.length;
+    if (!jpegs.length) {
+      photoInfo.hidden = false;
+      photoInfo.textContent = 'JPEG(.jpg) 사진을 찾지 못했어요' + (notJpeg ? ' — JPEG 아님 ' + notJpeg + '장' : '');
+      toast('GPS 위치가 담긴 JPEG 사진을 찾지 못했어요');
+      return;
+    }
+    if (jpegs.length > PHOTO_SCAN_LIMIT) jpegs = jpegs.slice(0, PHOTO_SCAN_LIMIT);
     (async function () {
-      state.photos.forEach(function (p) { try { URL.revokeObjectURL(p.url); } catch (e) {} });
-      state.photos = [];
-      var withGps = 0, withDate = 0, skipped = 0, noExif = 0;
-      for (var i = 0; i < arr.length; i++) {
-        var f = arr[i];
-        if (!/jpe?g/i.test(f.type || '') && !/\.jpe?g$/i.test(f.name || '')) { skipped++; continue; }
+      var total = jpegs.length, withGps = 0, withDate = 0, dup = 0, noExif = 0, bad = 0, scanned = 0;
+      var fresh = []; // 이번에 새로 추가된 GPS 사진 (최근 것만 File을 들고 있는다)
+      photoInfo.hidden = false;
+      photoInfo.textContent = '사진 스캔 중… 0 / ' + total + '장';
+      await nextFrame();
+      for (var i = 0; i < total; i++) {
+        var f = jpegs[i];
         try {
-          var buf = await f.arrayBuffer();
+          // 파일 전체를 읽지 않는다 — 맨 앞 64KB(EXIF 헤더)만 슬라이스해서 읽음
+          var buf = await f.slice(0, PHOTO_HEAD_BYTES).arrayBuffer();
           var ex = window.ExifReader ? window.ExifReader.parseJpeg(buf) : null;
-          if (!ex) { noExif++; continue; }
-          if (ex.dateMs) withDate++;
-          if (ex.lat !== null && ex.lng !== null) {
-            withGps++;
-            state.photos.push({ name: f.name || '사진', lat: ex.lat, lng: ex.lng, dateMs: ex.dateMs || null, url: URL.createObjectURL(f) });
+          if (!ex) { noExif++; }
+          else {
+            if (ex.dateMs) withDate++;
+            if (ex.lat !== null && ex.lng !== null) {
+              var rec = { name: f.name || '사진', lat: ex.lat, lng: ex.lng, dateMs: ex.dateMs || null, size: f.size || 0 };
+              var key = photoKeyOf(rec);
+              if (state.photoKeys[key]) { dup++; }
+              else {
+                state.photoKeys[key] = 1;
+                rec.key = key;
+                state.photos.push(rec);
+                fresh.push(rec);
+                withGps++;
+                rec._file = f;
+                // 썸네일용 File 참조는 최근 MAX_PHOTO_THUMBS장만 유지
+                if (fresh.length > MAX_PHOTO_THUMBS) fresh[fresh.length - 1 - MAX_PHOTO_THUMBS]._file = null;
+              }
+            }
           }
-        } catch (err) { skipped++; }
-        if (i % 16 === 15) await nextFrame();
+        } catch (err) { bad++; }
+        scanned++;
+        if (scanned % 8 === 0 || scanned === total) {
+          photoInfo.textContent = '사진 스캔 중… ' + scanned.toLocaleString() + ' / ' + total.toLocaleString() + '장 · 새 위치 ' + withGps + '장';
+        }
+        if (i % 24 === 23) await nextFrame();
+      }
+      // 새 사진 중 최근 MAX_PHOTO_THUMBS장에만 ObjectURL 썸네일 부여 (나머지는 메타데이터만 — 폰 메모리 보호)
+      fresh.forEach(function (p) {
+        if (p._file) { try { p.url = URL.createObjectURL(p._file); } catch (e) {} }
+        p._file = null;
+      });
+      var withUrl = state.photos.filter(function (p) { return p.url; });
+      while (withUrl.length > MAX_PHOTO_THUMBS) {
+        var old = withUrl.shift();
+        try { URL.revokeObjectURL(old.url); } catch (e) {}
+        delete old.url;
       }
       renderPhotoMarkers();
+      updatePhotoExport();
       photoInfo.hidden = false;
-      var msg = '사진 ' + arr.length + '장 · GPS 위치 ' + withGps + '장';
-      if (withDate) msg += ' · 촬영 시각 ' + withDate + '장';
-      if (noExif) msg += ' · EXIF 없음 ' + noExif + '장';
-      if (skipped) msg += ' · JPEG 아님 ' + skipped + '장';
-      msg += ' — 사진도 브라우저 밖으로 나가지 않아요.';
+      var msg = '사진 총 ' + state.photos.length.toLocaleString() + '장 (GPS) · 이번 스캔 ' + total.toLocaleString() + '장 중 새 위치 ' + withGps.toLocaleString() + '장';
+      if (dup) msg += ' · 중복 ' + dup.toLocaleString() + '장 건너뜀';
+      if (noExif) msg += ' · EXIF 없음 ' + noExif.toLocaleString() + '장';
+      if (bad) msg += ' · 읽기 실패 ' + bad.toLocaleString() + '장';
+      if (notJpeg) msg += ' · JPEG 아님 ' + notJpeg.toLocaleString() + '장';
+      msg += ' — 사진은 브라우저 밖으로 나가지 않아요.';
       photoInfo.textContent = msg;
-      if (withGps) toast('사진 ' + withGps + '장을 지도 위에 올렸어요');
+      if (withGps) toast('사진 ' + withGps + '장의 위치를 지도에 올렸어요 (총 ' + state.photos.length + '장)');
+      else if (dup) toast('이미 올린 사진 ' + dup + '장은 건너뛰었어요');
       else toast('GPS 위치가 담긴 JPEG 사진을 찾지 못했어요');
+    })();
+  }
+
+  // 사진 위치 메타데이터만 photo-locations.json으로 내보내기 / 다시 불러오기
+  function exportPhotoLocations() {
+    if (!state.photos.length) { toast('저장할 사진 위치가 없어요'); return; }
+    var out = state.photos.map(function (p) {
+      return { t: p.dateMs || null, lat: Math.round(p.lat * 1e6) / 1e6, lng: Math.round(p.lng * 1e6) / 1e6, name: p.name || '' };
+    });
+    var blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.download = 'photo-locations.json';
+    a.href = URL.createObjectURL(blob);
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+    toast('사진 위치 ' + out.length.toLocaleString() + '곳을 photo-locations.json으로 저장했어요');
+  }
+
+  function handlePhotoJsonFile(file) {
+    if (!file) return;
+    (async function () {
+      try {
+        var text = await readFileText(file);
+        var arr = JSON.parse(text);
+        if (!Array.isArray(arr)) throw new Error('배열 형식이 아니에요');
+        var added = 0, dup = 0, bad = 0;
+        arr.forEach(function (it) {
+          if (!it || typeof it !== 'object') { bad++; return; }
+          var lat = +it.lat, lng = +it.lng;
+          if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) { bad++; return; }
+          var t = it.t != null ? +it.t : (it.dateMs != null ? +it.dateMs : null);
+          var rec = {
+            name: typeof it.name === 'string' ? it.name.slice(0, 200) : '사진',
+            lat: lat, lng: lng, dateMs: (t != null && isFinite(t)) ? t : null, size: 0
+          };
+          var key = photoKeyOf(rec);
+          if (state.photoKeys[key]) { dup++; return; }
+          state.photoKeys[key] = 1;
+          rec.key = key;
+          state.photos.push(rec);
+          added++;
+        });
+        renderPhotoMarkers();
+        updatePhotoExport();
+        photoInfo.hidden = false;
+        photoInfo.textContent = '사진 위치 JSON 불러옴 · 새 위치 ' + added.toLocaleString() + '곳' + (dup ? ' · 중복 ' + dup.toLocaleString() + '곳 건너뜀' : '') + (bad ? ' · 잘못된 항목 ' + bad.toLocaleString() + '개' : '') + ' — 사진 총 ' + state.photos.length.toLocaleString() + '곳';
+        toast('사진 위치 ' + added.toLocaleString() + '곳을 불러왔어요');
+      } catch (err) {
+        if (window.console) console.warn('photo-locations import failed', err);
+        photoInfo.hidden = false;
+        photoInfo.textContent = '⚠ photo-locations.json을 읽지 못했어요 (' + (err && err.message ? String(err.message).slice(0, 60) : '오류') + ')';
+        toast('사진 위치 JSON을 읽지 못했어요');
+      }
     })();
   }
 
@@ -1814,11 +1937,29 @@
     $('btnSidebarClose').addEventListener('click', function () { openSidebar(false); });
     backdrop.addEventListener('click', function () { openSidebar(false); });
 
-    // ----- photos -----
+    // ----- photos (EXIF) -----
     $('btnPhotos').addEventListener('click', function () { photoInput.click(); });
     photoInput.addEventListener('change', function () {
       if (photoInput.files && photoInput.files.length) handlePhotoFiles(photoInput.files);
-      photoInput.value = '';
+      setTimeout(function () { photoInput.value = ''; }, 0);
+    });
+    // 폴더째 선택(PC). webkitdirectory를 지원하지 않는 브라우저에서는 버튼을 숨긴다
+    var btnFolder = $('btnPhotoFolder');
+    if ('webkitdirectory' in document.createElement('input') && photoFolderInput) {
+      btnFolder.addEventListener('click', function () { photoFolderInput.click(); });
+      photoFolderInput.addEventListener('change', function () {
+        if (photoFolderInput.files && photoFolderInput.files.length) handlePhotoFiles(photoFolderInput.files);
+        setTimeout(function () { photoFolderInput.value = ''; }, 0);
+      });
+    } else if (btnFolder) {
+      btnFolder.hidden = true;
+    }
+    $('btnPhotoExport').addEventListener('click', exportPhotoLocations);
+    $('btnPhotoImport').addEventListener('click', function () { photoJsonInput.click(); });
+    photoJsonInput.addEventListener('change', function () {
+      var f = photoJsonInput.files && photoJsonInput.files[0];
+      if (f) handlePhotoJsonFile(f);
+      setTimeout(function () { photoJsonInput.value = ''; }, 0);
     });
     chkPhotos.addEventListener('change', function () {
       state.showPhotos = chkPhotos.checked;
@@ -1975,6 +2116,7 @@
   // =====================================================================
   function init() {
     app = $('app'); dropzone = $('dropzone'); fileInput = $('fileInput'); photoInput = $('photoInput');
+    photoFolderInput = $('photoFolderInput'); photoJsonInput = $('photoJsonInput');
     loadProgress = $('loadProgress'); loadBarFill = $('loadBarFill'); loadText = $('loadText'); photoInfo = $('photoInfo'); uploadNote = $('uploadNote');
     dataBadge = $('dataBadge'); statGrid = $('statGrid'); periodLabel = $('periodLabel');
     modeBars = $('modeBars'); monthBars = $('monthBars'); topPlaces = $('topPlaces'); dayList = $('dayList'); dayCount = $('dayCount');

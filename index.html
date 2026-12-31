@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0a0e15">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d131d'/%3E%3Cpath d='M12 44c9-2 10-16 20-16s8 9 20-6' stroke='%23FFD166' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='51' cy='23' r='5' fill='%234FA3FF'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=11">
+<link rel="stylesheet" href="styles.css?v=12">
 </head>
 <body>
 <div id="app" class="app" data-sidebar="closed">
@@ -117,7 +117,8 @@
         </section>
 
         <section class="card">
-          <div class="card-head"><h3>자주 간 곳 <span class="hl">Top 10</span></h3><span class="muted">100m 기준</span></div>
+          <div class="card-head places-head"><h3>자주 간 곳 <span class="hl">Top 10</span><span id="topPlacesMode" class="home-mode">(집 제외)</span></h3><button id="btnHomeExclude" class="home-toggle" type="button" aria-pressed="true" title="집(Home) 방문지를 목록과 지도에서 숨기기">집 제외</button></div>
+          <p class="hint" id="homeExcludeHint">집을 빼고 실제로 다녀온 곳만 보여줘요. 이동 경로는 그대로예요. · 100m 기준</p>
           <ol id="topPlaces" class="place-list"></ol>
         </section>
 
@@ -217,7 +218,7 @@
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="demo-data.js"></script>
-<script src="exif.js?v=11"></script>
-<script src="app.js?v=11"></script>
+<script src="exif.js?v=12"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>

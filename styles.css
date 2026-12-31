@@ -193,7 +193,27 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
 .month-col[aria-pressed="true"] .m-lab{color:var(--accent);font-weight:700}
 
 /* top places */
+.places-head{align-items:center}
+.places-head h3{min-width:0}
+.home-mode{font-size:11px !important;font-weight:650;color:#9df0bf;margin-left:4px}
+.home-toggle{
+  flex:0 0 auto;margin-left:auto;height:26px;padding:0 10px;border-radius:999px;
+  border:1px solid var(--line-2);background:transparent;color:var(--dim);
+  font-size:11px;font-weight:700;white-space:nowrap;line-height:1;
+}
+.home-toggle[aria-pressed="true"]{background:rgba(110,231,160,.13);border-color:rgba(110,231,160,.45);color:#9df0bf}
 .place-list{display:flex;flex-direction:column;gap:2px}
+.place-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px}
+.place-home-tag{
+  font-size:10px;font-weight:700;color:#9df0bf;background:rgba(110,231,160,.1);
+  border:1px solid rgba(110,231,160,.3);border-radius:999px;padding:2px 7px;white-space:nowrap;
+}
+.place-home-btn{
+  border:none;background:transparent;color:var(--muted);font-size:10px;font-weight:600;
+  padding:5px 4px;border-radius:7px;white-space:nowrap;
+}
+.place-home-btn:hover,.place-home-btn:focus-visible{background:rgba(255,255,255,.07);color:var(--ink)}
+.place-home-btn.is-on{color:#9df0bf}
 .place-row{
   display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;gap:8px;
   width:100%;padding:6px 6px;border-radius:9px;border:none;background:transparent;text-align:left;min-height:40px;
@@ -201,7 +221,7 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
 .place-row:hover{background:rgba(255,255,255,.055)}
 .place-row[aria-current="true"]{background:rgba(255,209,102,.12);box-shadow:inset 0 0 0 1px rgba(255,209,102,.35)}
 .place-rank{font-family:var(--f-mono);font-size:11.5px;color:var(--muted);text-align:center}
-.place-row:nth-child(-n+3) .place-rank{color:var(--accent);font-weight:700}
+.place-item:nth-child(-n+3) .place-rank{color:var(--accent);font-weight:700}
 .place-name{min-width:0;display:flex;flex-direction:column}
 .place-name strong{font-size:12.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .place-name small{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

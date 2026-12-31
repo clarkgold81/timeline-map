@@ -19,6 +19,7 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 | 파싱 | `semanticSegments`의 `timelinePath` · `activity` · `visit`만 사용, **`rawSignals`는 아예 읽지 않음** (문자열에서 `semanticSegments` 배열 블록만 잘라 `JSON.parse`) · 아이폰 `location-history.json`처럼 **최상위가 배열**인 파일도 지원 (`timelinePath` 점 시각은 `time` 또는 `durationMinutesOffsetFromStartTime` 폴백) |
 | 이동수단 | 도보 · 러닝 · 지하철 · 버스 · 차량 · 기차 · 자전거 · 오토바이 · 비행 · 기타 — 색상 구분 + 클릭 필터(숨기기/보이기) |
 | 방문지 | 방문(`visit`)을 **100m 근접 클러스터**로 묶고 방문 횟수 **Top 10** · 클릭 시 확대 + 상세 팝업 |
+| 집 제외 (v12) | `자주 간 곳` 카드 안 **`집 제외` 토글**(기본 켜짐) — `visit.topCandidate.semanticType`이 `TYPE_HOME`/`HOME`/`INFERRED_HOME`이거나 `userLocationProfile.frequentPlaces`의 `HOME` 또는 이름·라벨이 `집`/`Home`인 클러스터를 `isHome`으로 판별해 Top 10 목록과 지도 위 클러스터 원·라벨에서 숨김(이동 경로·재생 선은 그대로). 끄면 `집 포함`으로 다시 모두 표시. 각 항목의 **`집으로 숨기기`** 버튼으로 다른 장소를 수동으로 집 취급할 수도 있음(해제 가능). 설정은 `localStorage`(`timeline-map.home.exclude.v12` · `timeline-map.home.manual.v12`)에 저장 |
 | 재생 | **하루당 초 선택: `0.2초 · 0.5초 · 1초(기본) · 2초 · 4초`** (`1초/일` = 내부 2×). 하루 보기는 `1초/일 = 8초`(`0.2초/일 = 1.6초`, `4초/일 = 32초`). 스크러버 · 이전/다음 날짜 · 처음으로 · 일시정지 |
 | 기간 필터 | 전체 / 월별(12개월 막대 클릭) / 하루(기록 있는 날 목록). 기간·초기 화면은 맞춤 줌에서 카메라 줌 배수(0.0 기준)만큼 보여 줌 |
 | 카메라 줌 (v10) | 재생바 `◎ 자동 추적` 바로 왼쪽의 컴팩트 드롭다운 **`줌 1×`** — `0.5×`(v9 화면 그대로) · **`1×`(기본 = v9보다 정확히 +1.0 줌 레벨 = 가로·세로 2배 줌인)** · `2×`(+1.0) · `4×`(+2.0). 배수는 `2^(줌 레벨 오프셋)`으로 모든 줌 목표·상한·맞춤 줌에 일관되게 적용(1× 기준 대비 0.5× −1.0 · 2× +1.0 · 4× +2.0). 변경 즉시 자동 추적 목표 줌과 현재 뷰가 부드럽게 반응. `localStorage`(`timeline-map.zoom.mult.v10`)에 저장해 새로고침 후에도 유지 |
@@ -34,7 +35,7 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 
 - **파일은 브라우저 안에서만** `File.text()` → 메모리 파싱 → Canvas/Leaflet 렌더로 처리됩니다. 업로드·분석·광고 스크립트 없음, 외부 폰트 없음.
 - 네트워크 요청은 **지도 타일뿐**(Esri · OpenStreetMap). 좌표가 어떤 서버로도 전송되지 않으며, 역지오코딩도 하지 않습니다.
-- 새로고침하면 모든 기록이 메모리에서 사라집니다. localStorage에는 **카메라 줌 배수 설정값 하나만**(`timeline-map.zoom.mult.v10`) 저장합니다.
+- 새로고침하면 모든 기록이 메모리에서 사라집니다. localStorage에는 **설정값만**(카메라 줌 배수 `timeline-map.zoom.mult.v10`, 집 제외 토글 `timeline-map.home.exclude.v12`, 수동 집 지정 좌표 키 `timeline-map.home.manual.v12`) 저장합니다.
 - 기본 화면의 데모 데이터는 **창작한 가상의 샘플**이며 실제 사용자 데이터와 무관합니다.
 
 ---
@@ -123,7 +124,7 @@ Framework Preset: **Other**, Build Command 없음, Output Directory `.`
 - 타일을 바꾸려면 `app.js`의 `TILE_DEFS` 객체만 수정하면 됩니다. 실패 시 폴백 순서: `dark → osm → street`.
 - Esri 타일은 최대 네이티브 줌 16이라 그 이상은 확대(업스케일)해서 보여줍니다(`maxNativeZoom: 16`).
 - **깜박임(까맣게 빔) 방지**: Leaflet `Map._resetView`는 `setView(animate:false)`마다 `viewprereset`을 쏘고 GridLayer는 그때마다 `_invalidateAll()`로 모든 타일을 지웁니다. 이 앱은 카메라가 매 프레임 `setView`를 부르므로, `KeepTileLayer`(`L.TileLayer` 확장)로 (1) 전체 무효화·로딩 취소를 막고 (2) 새 레벨 타일이 다 오기 전까지 이전 레벨 타일을 로드 즉시 불투명하게 밑에 유지하며 (3) 빠른 확대·축소 중 타일 레벨 전환을 200ms 스로틀(±2단계 안)합니다. 그 밑에 항상 깔린 저줌 베이스(z4 고정, `maxNativeZoom: 4`)와 배경색 `#1b2026`(Esri 바다톤)이 있어 어떤 순간에도 화면이 비지 않습니다.
-- 캐시 버스팅: `index.html`의 `styles.css?v=11`, `app.js?v=11`, `exif.js?v=11`.
+- 캐시 버스팅: `index.html`의 `styles.css?v=12`, `app.js?v=12`, `exif.js?v=12`.
 
 ---
 
@@ -138,7 +139,7 @@ Framework Preset: **Other**, Build Command 없음, Output Directory `.`
 | 날짜 이동 | ⏮ ⏭ (하루 보기에서는 기록 있는 이전/다음 날짜로, 전체·월별에서는 커서를 이전/다음 기록 날짜로) |
 | 위치 이동 | 스크러버 드래그, ↺(처음으로), ⤢ 범위(현재 기간 전체 보기) |
 | 이동수단 필터 | 사이드바 `이동수단` 막대 클릭(숨김/표시), `전체 보기`로 초기화. 필터 시 통계에도 반영 |
-| 자주 간 곳 | Top 10 클릭 → 확대 + 흰 테두리 강조 + 정보 팝업 |
+| 자주 간 곳 | Top 10 클릭 → 확대 + 흰 테두리 강조 + 정보 팝업 · 카드 헤더 **`집 제외`/`집 포함`** 토글로 집 방문지 숨김/표시 · 항목의 `집으로 숨기기`로 수동 집 지정 |
 | 배경 지도 | 우상단 `다크 / 기본` |
 | PNG 저장 | 우상단 `PNG 저장` → `timeline-map-YYYYMMDD.png` 다운로드 |
 | 사진 핀 | `사진 여러 장 고르기`로 JPEG·HEIC/HEIF(·AVIF) 여러 장 선택 → GPS 있는 사진만 핀 표시, 핀 클릭 시 썸네일(JPEG) 또는 `HEIC` 배지+촬영 시각+파일명 팝업 |

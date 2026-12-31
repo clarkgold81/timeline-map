@@ -115,6 +115,8 @@
     speed: 2,
     follow: true,
     hidden: {},
+    homeExcluded: true,   // v12: 집(Home) 방문지를 목록·지도에서 기본 제외
+    manualHomes: {},      // v12: 사용자가 '집으로 숨기기'로 직접 지정한 클러스터 키
     highlight: null,
     cursor: null,
     kmNow: 0,
@@ -125,9 +127,47 @@
     activeDay: ''
   };
 
+  // ---------- v12: 집 제외 토글 + 수동 '집으로 숨기기' 저장 ----------
+  var HOME_EXCLUDE_KEY = 'timeline-map.home.exclude.v12';
+  var HOME_MANUAL_KEY = 'timeline-map.home.manual.v12';
+  (function loadHomePrefs() {
+    try {
+      var ex = window.localStorage.getItem(HOME_EXCLUDE_KEY);
+      if (ex === '0') state.homeExcluded = false;
+      else if (ex === '1') state.homeExcluded = true;
+      var mh = JSON.parse(window.localStorage.getItem(HOME_MANUAL_KEY) || '[]');
+      if (Array.isArray(mh)) for (var hi = 0; hi < mh.length; hi++) if (typeof mh[hi] === 'string' && mh[hi]) state.manualHomes[mh[hi]] = 1;
+    } catch (e) {}
+  })();
+  function saveHomePrefs() {
+    try {
+      window.localStorage.setItem(HOME_EXCLUDE_KEY, state.homeExcluded ? '1' : '0');
+      window.localStorage.setItem(HOME_MANUAL_KEY, JSON.stringify(Object.keys(state.manualHomes)));
+    } catch (e) {}
+  }
+  function clusterKey(c) { return c.lat.toFixed(4) + ',' + c.lng.toFixed(4); }
+  function isHomeCluster(c) { return !!(c && (c.isHome || state.manualHomes[clusterKey(c)])); }
+  function isClusterHidden(c) { return !!(state.homeExcluded && isHomeCluster(c)); }
+  function visibleClusters() {
+    var d = state.data, out = [];
+    if (!d) return out;
+    for (var vi = 0; vi < d.clusters.length; vi++) if (!isClusterHidden(d.clusters[vi])) out.push(d.clusters[vi]);
+    return out;
+  }
+  function setHomeExcluded(on) {
+    state.homeExcluded = !!on;
+    saveHomePrefs();
+    if (state.homeExcluded && state.highlight && isHomeCluster(state.highlight)) {
+      state.highlight = null;
+      if (map && map.closePopup) map.closePopup();
+    }
+    renderTopPlaces();
+    scheduleDraw();
+  }
+
   // ---------- DOM refs ----------
   var app, dropzone, fileInput, photoInput, photoFolderInput, photoJsonInput, loadProgress, loadBarFill, loadText, photoInfo, uploadNote;
-  var dataBadge, statGrid, periodLabel, modeBars, monthBars, topPlaces, dayList, dayCount, legend, sidebar;
+  var dataBadge, statGrid, periodLabel, modeBars, monthBars, topPlaces, topPlacesMode, btnHomeExclude, dayList, dayCount, legend, sidebar;
   var hudDate, hudTime, hudMode, hudPlace, hudKm, timeLabel, scrubber, progLabel, speedHint;
   var btnPlay, btnAll, monthSel, daySel, btnFollow, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos, zoomSel;
 
@@ -302,6 +342,15 @@
     return out;
   }
 
+  // v12: 집(Home) 판별 — 명시적 semanticType(TYPE_HOME/HOME/INFERRED_HOME) 또는 라벨 '집'/'Home'
+  var HOME_SEM = { TYPE_HOME: 1, HOME: 1, INFERRED_HOME: 1 };
+  function isHomeSemType(s) { return !!(s && HOME_SEM[s]); }
+  function isHomeLabel(s) {
+    if (!s) return false;
+    var t = String(s).replace(/\s+/g, ' ').trim().toLowerCase();
+    return t === '집' || t === 'home' || t === '홈' || t === '집 (추정)' || t === '집·직장' || t === 'home (inferred)';
+  }
+
   function finalize(raw, frequent) {
     var i, k;
     // ----- 경로 점(시간순) -----
@@ -376,14 +425,23 @@
         else {
           var semTop = pickTop(c3.sem);
           if (semTop === 'INFERRED_HOME') { c3.label = '집 (추정)'; c3.kind = 'home'; }
+          else if (semTop === 'TYPE_HOME' || semTop === 'HOME') { c3.label = '집'; c3.kind = 'home'; }
           else if (semTop === 'INFERRED_WORK') { c3.label = '직장 (추정)'; c3.kind = 'work'; }
           else { anon++; c3.label = '장소 ' + anon; c3.kind = 'place'; }
         }
       }
+      // v12: 집(Home) 클러스터 판별
+      var homeSem = 0;
+      for (var sk in c3.sem) if (Object.prototype.hasOwnProperty.call(c3.sem, sk) && HOME_SEM[sk]) homeSem += c3.sem[sk];
+      c3.homeVisits = homeSem;
+      c3.isHome = c3.kind === 'home' || c3.kind === 'homework' || isHomeLabel(c3.label) || (homeSem > 0 && homeSem * 2 >= c3.count);
       c3.visits.sort(function (a, b) { return a.t0 - b.t0; });
       c3.lat = Math.round(c3.lat * 1e6) / 1e6;
       c3.lng = Math.round(c3.lng * 1e6) / 1e6;
     }
+    // v12: 집을 뺀 순위 (지도 라벨·Top 목록용)
+    var nhRank = 0;
+    for (i = 0; i < clusters.length; i++) clusters[i].rankNoHome = clusters[i].isHome ? 0 : ++nhRank;
 
     // ----- 이동(activity) + 실제 경로(timelinePath) 합치기 -----
     var acts = [];
@@ -477,6 +535,7 @@
 
     return {
       activities: acts, visits: visR, clusters: clusters, topClusters: clusters.slice(0, 10),
+      homeClusterCount: clusters.filter(function (c4) { return c4.isHome; }).length,
       days: days, dayMap: dayMap, months: months, monthMap: monthMap,
       totalKm: totalKm, modeStats: modeStats, t0: t0, t1: t1, clusterCount: clusters.length
     };
@@ -946,6 +1005,7 @@
     var labelQueue = [];
     for (var ci = 0; ci < clusters.length; ci++) {
       var c = clusters[ci];
+      if (isClusterHidden(c)) continue; // v12: 집 제외 중이면 집 클러스터 원·핀·라벨 숨김 (경로는 그대로)
       var n = 0, inNow = false;
       for (var vi = 0; vi < c.visits.length; vi++) {
         var v = c.visits[vi];
@@ -975,7 +1035,8 @@
         ctx.beginPath(); ctx.arc(pt.x, pt.y, r + 12, 0, TAU);
         ctx.strokeStyle = 'rgba(255,209,102,.55)'; ctx.lineWidth = 1.5; ctx.stroke();
       }
-      if (c === state.highlight || zoom >= 13 || (zoom >= 10.5 && c.rank <= 10)) {
+      var rk = state.homeExcluded ? c.rankNoHome : c.rank;
+      if (c === state.highlight || zoom >= 13 || (zoom >= 10.5 && rk >= 1 && rk <= 10)) {
         labelQueue.push({ c: c, x: pt.x, y: pt.y, r: r, n: n });
       }
     }
@@ -1620,16 +1681,29 @@
   function renderTopPlaces() {
     topPlaces.textContent = '';
     var d = state.data;
-    if (!d.topClusters.length) {
-      var p = document.createElement('li'); p.className = 'place-empty'; p.textContent = '방문 기록이 없어요.'; topPlaces.appendChild(p); return;
+    if (topPlacesMode) topPlacesMode.textContent = state.homeExcluded ? '(집 제외)' : '(집 포함)';
+    var homeHint = $('homeExcludeHint');
+    if (homeHint) homeHint.textContent = state.homeExcluded
+      ? '집을 빼고 실제로 다녀온 곳만 보여줘요. 이동 경로는 그대로예요. · 100m 기준'
+      : '집을 포함해 자주 간 곳 Top 10이에요. · 100m 기준';
+    if (btnHomeExclude) {
+      btnHomeExclude.setAttribute('aria-pressed', state.homeExcluded ? 'true' : 'false');
+      btnHomeExclude.textContent = state.homeExcluded ? '집 제외' : '집 포함';
+      btnHomeExclude.title = state.homeExcluded ? '집(Home) 방문지를 목록과 지도에서 숨기는 중 — 눌러서 다시 보기' : '집(Home) 방문지까지 보이는 중 — 눌러서 숨기기';
     }
-    d.topClusters.forEach(function (c) {
-      var li = document.createElement('li');
+    var list = visibleClusters().slice(0, 10);
+    if (!list.length) {
+      var p = document.createElement('li'); p.className = 'place-empty';
+      p.textContent = d.clusters.length ? '집 말고는 방문 기록이 없어요. 집 포함으로 다시 볼 수 있어요.' : '방문 기록이 없어요.';
+      topPlaces.appendChild(p); return;
+    }
+    list.forEach(function (c, idx) {
+      var li = document.createElement('li'); li.className = 'place-item'; li.setAttribute('data-cluster', String(c.id));
       var b = document.createElement('button');
       b.type = 'button'; b.className = 'place-row'; b.setAttribute('data-cluster', String(c.id));
       if (state.highlight && state.highlight.id === c.id) b.setAttribute('aria-current', 'true');
       b.title = c.label + ' — 눌러서 지도에서 확대';
-      var rank = document.createElement('span'); rank.className = 'place-rank'; rank.textContent = String(c.rank);
+      var rank = document.createElement('span'); rank.className = 'place-rank'; rank.textContent = String(idx + 1);
       var nm = document.createElement('span'); nm.className = 'place-name';
       var strong = document.createElement('strong'); strong.textContent = c.label;
       var small = document.createElement('small');
@@ -1640,6 +1714,30 @@
       b.appendChild(rank); b.appendChild(nm); b.appendChild(cnt);
       b.addEventListener('click', function () { focusCluster(c); });
       li.appendChild(b);
+
+      // v12: 집(Home) 태그 또는 수동 '집으로 숨기기' 버튼
+      var ck = clusterKey(c);
+      var manual = !!state.manualHomes[ck];
+      if (c.isHome && !manual) {
+        var tag = document.createElement('span'); tag.className = 'place-home-tag'; tag.textContent = '집';
+        tag.title = '집(Home)으로 판별된 곳 — [집 제외] 중에는 목록·지도에서 숨김';
+        li.appendChild(tag);
+      } else if (manual) {
+        var hb2 = document.createElement('button'); hb2.type = 'button'; hb2.className = 'place-home-btn is-on';
+        hb2.textContent = '숨김 해제'; hb2.title = '집으로 숨긴 것을 해제';
+        hb2.addEventListener('click', function () {
+          delete state.manualHomes[ck]; saveHomePrefs(); renderTopPlaces(); scheduleDraw();
+        });
+        li.appendChild(hb2);
+      } else {
+        var hb = document.createElement('button'); hb.type = 'button'; hb.className = 'place-home-btn';
+        hb.textContent = '집으로 숨기기'; hb.title = '이 곳을 집으로 표시 — [집 제외]일 때 목록·지도에서 숨김';
+        hb.addEventListener('click', function () {
+          state.manualHomes[ck] = 1; saveHomePrefs(); renderTopPlaces(); scheduleDraw();
+          toast('집으로 표시했어요 — [집 제외]일 때 숨겨요');
+        });
+        li.appendChild(hb);
+      }
       topPlaces.appendChild(li);
     });
   }
@@ -2284,6 +2382,10 @@
       renderSidebar(); renderLegend(); scheduleDraw();
     });
 
+    // ----- v12: 집 제외 토글 -----
+    btnHomeExclude = $('btnHomeExclude'); topPlacesMode = $('topPlacesMode');
+    if (btnHomeExclude) btnHomeExclude.addEventListener('click', function () { setHomeExcluded(!state.homeExcluded); });
+
     // ----- transport -----
     btnPlay.addEventListener('click', function () { if (state.playing) stopPlayback(); else startPlayback(); });
     $('btnPrev').addEventListener('click', function () { stepDay(-1); });
@@ -2394,7 +2496,10 @@
       totalKm: d.totalKm, actCount: d.activities ? d.activities.length : 0, visitCount: d.visits ? d.visits.length : 0,
       clusterCount: d.clusters ? d.clusters.length : 0, dayCount: d.days ? d.days.length : 0, monthCount: d.months ? d.months.length : 0,
       modeCounts: modeCounts, modeKm: modeKm,
-      top: (d.topClusters || []).map(function (c) { return { rank: c.rank, name: c.label, count: c.count, hours: Math.round(c.totalMs / 360000) / 10, lat: c.lat, lng: c.lng }; }),
+      top: (d.topClusters || []).map(function (c) { return { rank: c.rank, name: c.label, count: c.count, hours: Math.round(c.totalMs / 360000) / 10, isHome: !!c.isHome }; }),
+      homeExcluded: state.homeExcluded, homeClusterCount: d.homeClusterCount || 0,
+      manualHomeCount: Object.keys(state.manualHomes).length,
+      visibleTop: (d.clusters || []).filter(function (c) { return !isClusterHidden(c); }).slice(0, 10).map(function (c, i) { return { rank: i + 1, name: c.label, count: c.count, isHome: !!c.isHome }; }),
       cursor: state.cursor ? { kind: state.cursor.kind, mode: state.cursor.mode, lat: state.cursor.lat, lng: state.cursor.lng, place: state.cursor.cluster ? state.cursor.cluster.label : null } : null,
       kmNow: Math.round(state.kmNow * 10) / 10, drawCount: state.drawCount, hidden: Object.keys(state.hidden).filter(function (k) { return state.hidden[k]; }),
       center: map ? [map.getCenter().lat, map.getCenter().lng] : null, zoom: map ? +map.getZoom().toFixed(2) : null,
@@ -2419,6 +2524,17 @@
     pause: stopPlayback,
     setTime: function (t) { state.t = t; updateTimeUI(); drawCanvas(); },
     setZoomMult: applyZoomMult,
+    setHomeExcluded: setHomeExcluded,
+    homeInfo: function () {
+      var d = state.data || {};
+      return {
+        homeExcluded: state.homeExcluded,
+        homeClusters: (d.clusters || []).filter(function (c) { return c.isHome; }).map(function (c) { return { key: clusterKey(c), label: c.label, count: c.count, rank: c.rank, rankNoHome: c.rankNoHome, homeVisits: c.homeVisits, sem: c.sem }; }),
+        manualKeys: Object.keys(state.manualHomes),
+        visible: visibleClusters().length,
+        hidden: (d.clusters || []).filter(function (c) { return isClusterHidden(c); }).length
+      };
+    },
     loadText: function (text, name) { return processTimelineText(text, { source: 'file', fileName: name || 'inline.json', fileBytes: text.length }, ++loadSeq); },
     loadDemo: loadDemo,
     focusCluster: focusCluster,
@@ -2434,6 +2550,7 @@
     loadProgress = $('loadProgress'); loadBarFill = $('loadBarFill'); loadText = $('loadText'); photoInfo = $('photoInfo'); uploadNote = $('uploadNote');
     dataBadge = $('dataBadge'); statGrid = $('statGrid'); periodLabel = $('periodLabel');
     modeBars = $('modeBars'); monthBars = $('monthBars'); topPlaces = $('topPlaces'); dayList = $('dayList'); dayCount = $('dayCount');
+    topPlacesMode = $('topPlacesMode'); btnHomeExclude = $('btnHomeExclude');
     legend = $('legend'); sidebar = $('sidebar');
     hudDate = $('hudDate'); hudTime = $('hudTime'); hudMode = $('hudMode'); hudPlace = $('hudPlace'); hudKm = $('hudKm');
     timeLabel = $('timeLabel'); scrubber = $('scrubber'); progLabel = $('progLabel'); speedHint = $('speedHint');

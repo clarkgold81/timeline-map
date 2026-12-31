@@ -40,7 +40,16 @@
   function midnightOf(ms) { var d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
   function dayStartFromKey(key) { var p = key.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]).getTime(); }
   function monthRange(key) { var p = key.split('-'); return [new Date(+p[0], +p[1] - 1, 1).getTime(), new Date(+p[0], +p[1], 1).getTime()]; }
-  function nextFrame() { return new Promise(function (r) { requestAnimationFrame(function () { r(); }); }); }
+  function nextFrame() {
+    // 탭이 백그라운드(파일 선택기·다른 앱 전환 등)라 requestAnimationFrame이 멈춰 있어도
+    // 업로드 처리가 영원히 걸리지 않도록 rAF와 타이머 중 먼저 오는 쪽으로 진행한다.
+    return new Promise(function (r) {
+      var done = false;
+      function fin() { if (done) return; done = true; r(); }
+      try { requestAnimationFrame(fin); } catch (e) {}
+      setTimeout(fin, 80);
+    });
+  }
 
   function hav(lat1, lng1, lat2, lng2) {
     var R = 6371000, rad = Math.PI / 180;
@@ -116,7 +125,7 @@
   };
 
   // ---------- DOM refs ----------
-  var app, dropzone, fileInput, photoInput, loadProgress, loadBarFill, loadText, photoInfo;
+  var app, dropzone, fileInput, photoInput, loadProgress, loadBarFill, loadText, photoInfo, uploadNote;
   var dataBadge, statGrid, periodLabel, modeBars, monthBars, topPlaces, dayList, dayCount, legend, sidebar;
   var hudDate, hudTime, hudMode, hudPlace, hudKm, timeLabel, scrubber, progLabel, speedHint;
   var btnPlay, btnAll, monthSel, daySel, btnFollow, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos;
@@ -127,6 +136,7 @@
   var photoLayer = null;
   var drawRaf = 0, rafId = 0, lastNow = 0;
   var noticeTimer = 0, toastTimer = 0;
+  var loadSeq = 0; // 파일/데모 로드 순번 — 늦게 끝난 이전 로드가 최신 결과를 덮어쓰지 않게
 
   // =====================================================================
   // Parsing
@@ -180,18 +190,22 @@
   }
 
   function parseTimelineText(text) {
+    if (!text || !text.replace(/\s+/g, '')) throw new Error('파일이 비어 있어요');
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1); // UTF-8 BOM 제거
     var segText = null, profileObj = null;
     var head = text.slice(0, 64).replace(/^\s+/, '');
     if (head.charAt(0) === '{') segText = extractBlock(text, 'semanticSegments');
     var profText = text.indexOf('"userLocationProfile"') >= 0 ? extractBlock(text, 'userLocationProfile') : null;
     if (profText) { try { profileObj = JSON.parse(profText); } catch (e) { profileObj = null; } }
     if (segText) {
-      var segs = JSON.parse(segText);
+      var segs;
+      try { segs = JSON.parse(segText); } catch (e) { throw new Error('semanticSegments 블록을 읽지 못했어요'); }
       if (!Array.isArray(segs)) throw new Error('semanticSegments 형식이 아니에요');
       return { segments: segs, frequent: extractFrequent(profileObj) };
     }
     // 형식이 다르면 전체 JSON.parse로 안전하게
-    var full = JSON.parse(text);
+    var full;
+    try { full = JSON.parse(text); } catch (e) { throw new Error('JSON 파일이 아니에요'); }
     var s2 = Array.isArray(full) ? full : (full && full.semanticSegments);
     if (!Array.isArray(s2)) throw new Error('semanticSegments를 찾지 못했어요');
     var prof2 = full && full.userLocationProfile ? full.userLocationProfile : profileObj;
@@ -1012,7 +1026,11 @@
     for (var i = 0; i < cols.length; i++) cols[i].setAttribute('aria-pressed', (p.mode === 'month' && cols[i].getAttribute('data-month') === p.month) ? 'true' : 'false');
   }
   function updateSpeedHint() {
-    speedHint.textContent = state.period.mode === 'day' ? '1× = 하루 16초' : '1× = 하루 2초';
+    // 현재 선택한 배속에서 하루가 몇 초인지 바로 보여 준다 (1× = 2초/일, 하루 보기 1× = 16초)
+    var base = state.period.mode === 'day' ? 16 : 2;
+    var sp = state.speed || 1;
+    var sec = Math.round((base / sp) * 100) / 100;
+    speedHint.textContent = sp + '× = 하루 ' + sec + '초';
   }
 
   function periodBounds() {
@@ -1375,7 +1393,8 @@
     }
   }
 
-  function applyDataset(data, meta, ms) {
+  function applyDataset(data, meta, ms, seq) {
+    if (seq !== undefined && seq !== loadSeq) return; // 더 최신 로드가 시작됨 — 오래된 결과 무시
     state.data = data;
     state.source = meta.source;
     state.fileName = meta.fileName || '';
@@ -1384,6 +1403,7 @@
     state.hidden = {};
     state.highlight = null;
     state.activeDay = ''; lastActiveDayShown = '';
+    if (meta.source === 'demo') setUploadNote('', '');
     if (map && map.closePopup) map.closePopup();
     rebuildSelects();
     renderLegend();
@@ -1400,21 +1420,62 @@
     if (text) loadText.textContent = text;
   }
 
-  function processTimelineText(text, meta) {
+  // 업로드 결과/오류를 토스트(3초) 말고 드로어 안에 계속 보이게 남긴다
+  function setUploadNote(kind, text) {
+    if (!uploadNote) return;
+    if (!kind || !text) { uploadNote.hidden = true; uploadNote.textContent = ''; uploadNote.className = 'upload-note'; return; }
+    uploadNote.hidden = false;
+    uploadNote.className = 'upload-note ' + kind;
+    uploadNote.textContent = text;
+  }
+
+  function describeBytes(n) {
+    if (typeof n !== 'number' || !isFinite(n)) return '';
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return Math.round(n / 1024) + ' KB';
+    return n + ' B';
+  }
+
+  // 일부 안드로이드 WebView는 File.text()가 없거나 실패한다 → FileReader로 한 번 더 시도
+  function readFileText(file) {
+    if (file && typeof file.text === 'function') {
+      return file.text().catch(function () { return readFileWithReader(file); });
+    }
+    return readFileWithReader(file);
+  }
+  function readFileWithReader(file) {
+    return new Promise(function (resolve, reject) {
+      try {
+        var fr = new FileReader();
+        fr.onload = function () { resolve(String(fr.result == null ? '' : fr.result)); };
+        fr.onerror = function () { reject(new Error('파일을 읽지 못했어요')); };
+        fr.onabort = function () { reject(new Error('파일 읽기가 중단됐어요')); };
+        fr.readAsText(file);
+      } catch (e) { reject(new Error('파일을 읽지 못했어요')); }
+    });
+  }
+
+  function processTimelineText(text, meta, seq) {
+    if (seq === undefined) seq = ++loadSeq;
     var t0 = performance.now();
     return (async function () {
-      showProgress(true, 0.04, 'Timeline.json 구조 찾는 중…');
+      showProgress(true, 0.06, 'Timeline.json 구조 찾는 중…');
       await nextFrame();
+      if (seq !== loadSeq) return 0;
       var parsed = parseTimelineText(text);
       showProgress(true, 0.3, 'semanticSegments ' + parsed.segments.length.toLocaleString() + '개 발견 · rawSignals는 건너뜁니다');
       await nextFrame();
+      if (seq !== loadSeq) return 0;
       var data = await buildDataset(parsed, function (frac, done, total) {
+        if (seq !== loadSeq) return;
         showProgress(true, 0.3 + frac * 0.55, '세그먼트 분석 중… ' + done.toLocaleString() + ' / ' + total.toLocaleString());
       });
+      if (seq !== loadSeq) return 0;
       showProgress(true, 0.92, '경로·방문지 그리는 중…');
       await nextFrame();
+      if (seq !== loadSeq) return 0;
       var ms = performance.now() - t0;
-      applyDataset(data, meta, ms);
+      applyDataset(data, meta, ms, seq);
       showProgress(false);
       return ms;
     })();
@@ -1422,33 +1483,50 @@
 
   function handleFile(file) {
     if (!file) return;
-    if (file.size > 500 * 1024 * 1024) { toast('500MB가 넘는 파일은 열 수 없어요'); return; }
-    var lower = (file.name || '').toLowerCase();
-    if (lower && !/\.json$/.test(lower) && file.type !== 'application/json') {
-      toast('Timeline.json 파일을 골라 주세요');
+    var seq = ++loadSeq; // 진행 중인 이전 업로드·데모 로드 무효화
+    setUploadNote('', '');
+    if (file.size > 500 * 1024 * 1024) {
+      setUploadNote('err', '500MB가 넘는 파일은 열 수 없어요 (' + describeBytes(file.size) + ')');
+      toast('500MB가 넘는 파일은 열 수 없어요');
       return;
     }
+    stopPlayback();
     (async function () {
       try {
-        var text = await file.text();
-        var ms = await processTimelineText(text, { source: 'file', fileName: file.name || 'Timeline.json', fileBytes: file.size });
-        toast('분석 완료 · ' + Math.round(ms) + ' ms · 파일은 브라우저 밖으로 나가지 않았어요');
+        // 파일명·MIME으로 미리 거부하지 않는다 — 안드로이드 파일 선택기는 .json을
+        // application/octet-stream이나 확장자 없는 이름으로 넘겨주는 경우가 있어서
+        // 내용을 직접 읽어 판단한다.
+        showProgress(true, 0.02, '파일 읽는 중… ' + describeBytes(file.size));
+        await nextFrame();
+        var text = await readFileText(file);
+        if (seq !== loadSeq) return;
+        var ms = await processTimelineText(text, { source: 'file', fileName: file.name || 'Timeline.json', fileBytes: file.size }, seq);
+        if (seq !== loadSeq) return;
+        var d = state.data;
+        var ok = '✓ 분석 완료 · 활동 ' + d.activities.length.toLocaleString() + '건 · 방문 ' + d.visits.length.toLocaleString() + '회 · ' + Math.round(ms) + ' ms — 파일은 브라우저 밖으로 나가지 않았어요';
+        setUploadNote('ok', ok);
+        toast('분석 완료 · ' + Math.round(ms) + ' ms');
       } catch (err) {
+        if (seq !== loadSeq) return;
         if (window.console) console.warn('Timeline parse failed', err);
         showProgress(false);
-        var msg = err && err.message ? String(err.message).slice(0, 60) : '읽기 실패';
-        toast('이 파일은 Timeline.json 형식이 아니에요 (' + msg + ')');
+        var msg = err && err.message ? String(err.message).slice(0, 80) : '알 수 없는 오류';
+        setUploadNote('err', '⚠ ' + msg + ' — Google 지도 앱에서 내보낸 타임라인 JSON 파일(Timeline.json)인지 확인해 주세요.');
+        toast('업로드 실패 · ' + msg);
       }
     })();
   }
 
   function loadDemo() {
+    var seq = ++loadSeq;
     try {
       var demo = window.TIMELINE_DEMO;
       if (!demo || !demo.semanticSegments) { toast('데모 데이터를 찾지 못했어요'); return Promise.resolve(); }
       var parsed = { segments: demo.semanticSegments, frequent: extractFrequent(demo.userLocationProfile) };
       return buildDataset(parsed, null).then(function (data) {
-        applyDataset(data, { source: 'demo', fileName: 'demo', fileBytes: 0 }, 0);
+        if (seq !== loadSeq) return; // 그 사이 파일 업로드가 시작됨
+        applyDataset(data, { source: 'demo', fileName: 'demo', fileBytes: 0 }, 0, seq);
+        showProgress(false);
       });
     } catch (e) {
       if (window.console) console.warn(e);
@@ -1623,7 +1701,8 @@
     fileInput.addEventListener('change', function () {
       var f = fileInput.files && fileInput.files[0];
       if (f) handleFile(f);
-      fileInput.value = '';
+      // 읽기가 시작된 뒤에 비워서 같은 파일을 다시 골라도 change가 오게 한다
+      setTimeout(function () { fileInput.value = ''; }, 0);
     });
     $('btnDemo').addEventListener('click', function () {
       if (state.source === 'demo') { toast('이미 데모 데이터를 보고 있어요'); return; }
@@ -1786,7 +1865,7 @@
     play: startPlayback,
     pause: stopPlayback,
     setTime: function (t) { state.t = t; updateTimeUI(); drawCanvas(); },
-    loadText: function (text, name) { return processTimelineText(text, { source: 'file', fileName: name || 'inline.json', fileBytes: text.length }); },
+    loadText: function (text, name) { return processTimelineText(text, { source: 'file', fileName: name || 'inline.json', fileBytes: text.length }, ++loadSeq); },
     loadDemo: loadDemo,
     focusCluster: focusCluster,
     exportPng: exportPng
@@ -1797,7 +1876,7 @@
   // =====================================================================
   function init() {
     app = $('app'); dropzone = $('dropzone'); fileInput = $('fileInput'); photoInput = $('photoInput');
-    loadProgress = $('loadProgress'); loadBarFill = $('loadBarFill'); loadText = $('loadText'); photoInfo = $('photoInfo');
+    loadProgress = $('loadProgress'); loadBarFill = $('loadBarFill'); loadText = $('loadText'); photoInfo = $('photoInfo'); uploadNote = $('uploadNote');
     dataBadge = $('dataBadge'); statGrid = $('statGrid'); periodLabel = $('periodLabel');
     modeBars = $('modeBars'); monthBars = $('monthBars'); topPlaces = $('topPlaces'); dayList = $('dayList'); dayCount = $('dayCount');
     legend = $('legend'); sidebar = $('sidebar');

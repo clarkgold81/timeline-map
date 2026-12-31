@@ -16,6 +16,7 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 |---|---|
 | 업로드 | 드래그&드롭 · 파일 선택 (`<input type="file" accept=".json,application/json,application/octet-stream,text/plain">`). 파일명·MIME으로 미리 거부하지 않고 내용을 읽어 판단(안드로이드 선택기 대응). 33.6MB(3,595 세그먼트) 파일을 약 **90ms**에 파싱 |
 | 업로드 상태 | 진행 바 · 드로어 안에 계속 남는 결과/오류 배너(`#uploadNote`) · `File.text()` 실패 시 `FileReader` 폴백 · rAF가 멈춰 있어도 `setTimeout` 폴백으로 진행 |
+| 로컬 캐시 자동 복원 (v16) | 한 번 고른 타임라인을 **브라우저 `IndexedDB`(`timeline-map-cache-v1`)에만 저장**해 다음 접속 때 다시 고르지 않아도 즉시 열림. `timeline` 저장소에는 33.6MB 원본 JSON 문자열 대신 **이미 파싱된 경량 데이터셋(`dataset`)** + `fileName` + `fileSize` + `savedAt`을 저장하고, **`photos` 저장소**에는 사진 위치 핀 배열(`{t, lat, lng, name, kind, size}`)을 저장. 페이지 로드 시 캐시가 있으면 데모 없이 바로 복원하고 `#uploadNote` 배너에 `저장된 기록 불러옴: <파일명> · <날짜/시간>` + **`데모 보기 / 저장 삭제`** 버튼 표시, 없으면 기존처럼 가상 세계 일주 데모. 새 파일을 올리면 캐시를 덮어쓰고, 업로드 카드의 **`데모로 되돌리기 (캐시 삭제)`** 버튼으로 IndexedDB를 비우고 데모로 복귀(`저장된 파일 캐시를 지웠습니다.`). 사진 핀은 새로고침 후 좌표·시각·파일명으로 복원되며 `캐시됨 (썸네일 재선택 가능)`으로 표시(같은 사진을 다시 고르면 그 핀에 썸네일 재연결). 시크릿 모드·`QuotaExceededError`에서도 토스트 안내만 하고 앱은 계속 동작 |
 | 파싱 | `semanticSegments`의 `timelinePath` · `activity` · `visit`만 사용, **`rawSignals`는 아예 읽지 않음** (문자열에서 `semanticSegments` 배열 블록만 잘라 `JSON.parse`) · 아이폰 `location-history.json`처럼 **최상위가 배열**인 파일도 지원 (`timelinePath` 점 시각은 `time` 또는 `durationMinutesOffsetFromStartTime` 폴백) |
 | 이동수단 | 도보 · 러닝 · 지하철 · 버스 · 차량 · 기차 · 자전거 · 오토바이 · 비행 · 기타 — 색상 구분 + 클릭 필터(숨기기/보이기) |
 | 방문지 | 방문(`visit`)을 **100m 근접 클러스터**로 묶고 방문 횟수 **Top 10** · 클릭 시 확대 + 상세 팝업 |
@@ -36,7 +37,7 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 
 - **파일은 브라우저 안에서만** `File.text()` → 메모리 파싱 → Canvas/Leaflet 렌더로 처리됩니다. 업로드·분석·광고 스크립트 없음, 외부 폰트 없음.
 - 네트워크 요청은 **지도 타일뿐**(Esri · OpenStreetMap). 좌표가 어떤 서버로도 전송되지 않으며, 역지오코딩도 하지 않습니다.
-- 새로고침하면 모든 기록이 메모리에서 사라집니다. localStorage에는 **설정값만**(카메라 줌 배수 `timeline-map.zoom.mult.v10`, 집 제외 토글 `timeline-map.home.exclude.v12`, 수동 집 지정 좌표 키 `timeline-map.home.manual.v12`, 이동당 초 `timeline-map.move.sec.v13`) 저장합니다.
+- **파일은 내 기기 브라우저(IndexedDB)에만 저장되며 서버로 전송되지 않습니다.** (v16) 파싱된 타임라인 데이터셋과 사진 위치 핀은 브라우저의 `IndexedDB` 데이터베이스 `timeline-map-cache-v1`의 `timeline` · `photos` 저장소에만 남고, 업로드 카드의 `데모로 되돌리기 (캐시 삭제)` 또는 배너의 `저장 삭제`로 언제든 지울 수 있습니다. localStorage에는 **설정값만**(카메라 줌 배수 `timeline-map.zoom.mult.v10`, 집 제외 토글 `timeline-map.home.exclude.v12`, 수동 집 지정 좌표 키 `timeline-map.home.manual.v12`, 이동당 초 `timeline-map.move.sec.v13`) 저장합니다.
 - 기본 화면의 데모 데이터는 **창작한 가상의 샘플**이며 실제 사용자 데이터와 무관합니다.
 
 ---
@@ -125,7 +126,7 @@ Framework Preset: **Other**, Build Command 없음, Output Directory `.`
 - 타일을 바꾸려면 `app.js`의 `TILE_DEFS` 객체만 수정하면 됩니다. 실패 시 폴백 순서: `dark → osm → street`.
 - Esri 타일은 최대 네이티브 줌 16이라 그 이상은 확대(업스케일)해서 보여줍니다(`maxNativeZoom: 16`).
 - **깜박임(까맣게 빔) 방지**: Leaflet `Map._resetView`는 `setView(animate:false)`마다 `viewprereset`을 쏘고 GridLayer는 그때마다 `_invalidateAll()`로 모든 타일을 지웁니다. 이 앱은 카메라가 매 프레임 `setView`를 부르므로, `KeepTileLayer`(`L.TileLayer` 확장)로 (1) 전체 무효화·로딩 취소를 막고 (2) 새 레벨 타일이 다 오기 전까지 이전 레벨 타일을 로드 즉시 불투명하게 밑에 유지하며 (3) 빠른 확대·축소 중 타일 레벨 전환을 200ms 스로틀(±2단계 안)합니다. 그 밑에 항상 깔린 저줌 베이스(z4 고정, `maxNativeZoom: 4`)와 배경색 `#1b2026`(Esri 바다톤)이 있어 어떤 순간에도 화면이 비지 않습니다.
-- 캐시 버스팅: `index.html`의 `styles.css?v=14`, `app.js?v=14`, `exif.js?v=14`.
+- 캐시 버스팅: `index.html`의 `styles.css?v=16`, `app.js?v=16`, `exif.js?v=16`.
 
 ---
 
@@ -143,7 +144,8 @@ Framework Preset: **Other**, Build Command 없음, Output Directory `.`
 | 자주 간 곳 | Top 10 클릭 → 확대 + 흰 테두리 강조 + 정보 팝업 · 카드 헤더 **`집 제외`/`집 포함`** 토글로 집 방문지 숨김/표시 · 항목의 `집으로 숨기기`로 수동 집 지정 |
 | 배경 지도 | 우상단 `다크 / 기본` |
 | PNG 저장 | 우상단 `PNG 저장` → `timeline-map-YYYYMMDD.png` 다운로드 |
-| 사진 핀 | `사진 여러 장 고르기`로 JPEG·HEIC/HEIF(·AVIF) 여러 장 선택 → GPS 있는 사진만 핀 표시, 핀 클릭 시 썸네일(JPEG) 또는 `HEIC` 배지+촬영 시각+파일명 팝업 |
+| 사진 핀 | `사진 여러 장 고르기`로 JPEG·HEIC/HEIF(·AVIF) 여러 장 선택 → GPS 있는 사진만 핀 표시, 핀 클릭 시 썸네일(JPEG) 또는 `HEIC` 배지+촬영 시각+파일명 팝업. 새로고침 후에는 IndexedDB 캐시에서 좌표·시각·파일명 핀으로 복원(`캐시됨 (썸네일 재선택 가능)`) |
+| 로컬 캐시 | 타임라인을 한 번 올리면 이 브라우저(IndexedDB)에만 저장되어 다음 접속 때 자동으로 열림 · 배너의 `데모 보기`(캐시 유지) / `저장 삭제` · 업로드 카드의 `데모로 되돌리기 (캐시 삭제)` |
 
 ---
 

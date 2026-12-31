@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0a0e15">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d131d'/%3E%3Cpath d='M12 44c9-2 10-16 20-16s8 9 20-6' stroke='%23FFD166' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='51' cy='23' r='5' fill='%234FA3FF'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=15">
+<link rel="stylesheet" href="styles.css?v=16">
 </head>
 <body>
 <div id="app" class="app" data-sidebar="closed">
@@ -70,7 +70,7 @@
             <p><b>안드로이드</b> 설정 → 위치 → 위치 서비스 → 타임라인 → 타임라인 데이터 내보내기</p>
             <p><b>아이폰</b> Google 지도 앱 → 프로필 → 설정 → 개인 콘텐츠 → 타임라인 데이터 내보내기 → 파일에 저장</p>
           </div>
-          <p class="privacy-note">🔒 파일은 <b>브라우저 안에서만</b> 열고 분석해요. 어디에도 업로드·전송하지 않고, 새로고침하면 메모리에서 사라집니다.</p>
+          <p class="privacy-note" id="privacyNote">🔒 파일은 내 기기 브라우저(IndexedDB)에만 저장되며 서버로 전송되지 않습니다.</p>
           <input type="file" id="fileInput" accept=".json,application/json,application/octet-stream,text/plain" aria-label="Timeline.json 파일 선택" hidden>
           <div class="upload-row">
             <button id="btnPhotos" class="btn btn-sm btn-ghost" type="button" title="휴대폰·PC에서 사진 여러 장을 한 번에 골라 GPS 위치를 읽는다">
@@ -89,6 +89,11 @@
             <button id="btnPhotoExport" class="btn btn-sm btn-ghost" type="button" title="스캔한 사진 위치만 photo-locations.json으로 저장" disabled>⬇ 위치만 JSON 저장</button>
             <button id="btnPhotoImport" class="btn btn-sm btn-ghost" type="button" title="photo-locations.json 불러오기 (타임라인과 따로 동작)">⬆ 위치 JSON 불러오기</button>
             <input type="file" id="photoJsonInput" accept=".json,application/json,application/octet-stream,text/plain" aria-label="photo-locations.json 불러오기" hidden>
+          </div>
+          <div class="upload-row cache-row" id="cacheRow">
+            <span id="cacheStatus" class="cache-status" title="내 기기 브라우저(IndexedDB)에만 저장되는 타임라인 캐시 — 서버로 전송되지 않습니다">저장된 기록 없음</span>
+            <button id="btnCacheDemo" class="btn btn-sm btn-ghost" type="button" title="저장된 기록은 그대로 두고 데모만 보기">데모 보기</button>
+            <button id="btnCacheClear" class="btn btn-sm btn-ghost" type="button" title="브라우저(IndexedDB)에 저장된 타임라인·사진 위치 캐시를 지우고 데모로 되돌리기" disabled>데모로 되돌리기 (캐시 삭제)</button>
           </div>
           <div id="loadProgress" class="load-progress" hidden>
             <div class="load-bar"><i id="loadBarFill"></i></div>
@@ -218,7 +223,7 @@
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="demo-data.js"></script>
-<script src="exif.js?v=15"></script>
-<script src="app.js?v=15"></script>
+<script src="exif.js?v=16"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>

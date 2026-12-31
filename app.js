@@ -128,7 +128,11 @@
     photoKeys: {},
     showPhotos: true,
     drawCount: 0,
-    activeDay: ''
+    activeDay: '',
+    cached: false,        // v16: IndexedDB 캐시에 내 타임라인(파싱된 데이터셋)이 저장돼 있음
+    restored: false,      // v16: 이번 화면이 IndexedDB 캐시에서 자동 복원된 것인지
+    restoreMs: 0,         // v16: 캐시 복원 소요 시간(ms)
+    lastDrawMs: 0
   };
 
   // ---------- v12: 집 제외 토글 + 수동 '집으로 숨기기' 저장 ----------
@@ -2031,7 +2035,7 @@
       dataBadge.classList.add('demo');
       dataBadge.title = '실제 기록이 아닌 가상의 샘플입니다 (서울→도쿄→방콕→두바이→파리→런던→뉴욕→샌프란시스코→서울). [내 파일 올리기]로 내 Timeline.json을 올려 보세요.';
     } else {
-      dataBadge.textContent = state.fileName + ' · ' + (state.fileBytes / 1048576).toFixed(1) + ' MB · ' + Math.round(state.parseMs) + ' ms 분석';
+      dataBadge.textContent = state.fileName + ' · ' + (state.fileBytes / 1048576).toFixed(1) + ' MB · ' + Math.round(state.parseMs) + (state.restored ? ' ms 복원' : ' ms 분석');
       dataBadge.classList.remove('demo');
       dataBadge.title = '브라우저 안에서만 분석했습니다. 서버로 전송된 내용은 없습니다.';
     }
@@ -2044,6 +2048,7 @@
     state.fileName = meta.fileName || '';
     state.fileBytes = meta.fileBytes || 0;
     state.parseMs = ms || 0;
+    state.restored = !!meta.restored; // v16: 캐시 자동 복원 표시 (파일 업로드·데모는 false)
     state.hidden = {};
     state.highlight = null;
     state.activeDay = ''; lastActiveDayShown = '';
@@ -2121,6 +2126,8 @@
       var ms = performance.now() - t0;
       applyDataset(data, meta, ms, seq);
       showProgress(false);
+      // v16: 파싱에 성공하면 이미 파싱된 경량 데이터셋을 IndexedDB에 저장 (원본 JSON 문자열이 아니라 객체라 작고 빠르다)
+      if (meta.source === 'file') persistTimelineCache(data, meta, seq);
       return ms;
     })();
   }
@@ -2150,6 +2157,15 @@
         var ok = '✓ 분석 완료 · 활동 ' + d.activities.length.toLocaleString() + '건 · 방문 ' + d.visits.length.toLocaleString() + '회 · ' + Math.round(ms) + ' ms — 파일은 브라우저 밖으로 나가지 않았어요';
         setUploadNote('ok', ok);
         toast('분석 완료 · ' + Math.round(ms) + ' ms');
+        // v16: IndexedDB 저장이 끝나면 안내 문구를 갱신 (실패는 persistTimelineCache가 토스트로 알린다)
+        var saveP = lastCacheSave;
+        if (saveP) {
+          saveP.then(function (saved) {
+            if (seq !== loadSeq || !saved) return;
+            setUploadNote('ok', ok + ' · 이 브라우저(IndexedDB)에 저장됨 — 다음 접속 때 자동으로 열려요');
+            updateCacheUi();
+          });
+        }
       } catch (err) {
         if (seq !== loadSeq) return;
         if (window.console) console.warn('Timeline parse failed', err);
@@ -2196,6 +2212,10 @@
     if (/^image\/(avif)$/.test(t) || /\.avif$/.test(n)) return 'avif';
     return '';
   }
+  function findPhotoByKey(key) {
+    for (var i = state.photos.length - 1; i >= 0; i--) if (state.photos[i] && state.photos[i].key === key) return state.photos[i];
+    return null;
+  }
   function isPhotoFile(f) { return !!photoKindOf(f); }
   function photoKindByName(name) {
     var n = String(name || '').toLowerCase();
@@ -2234,6 +2254,12 @@
     s.textContent = 'GPS ' + p.lat.toFixed(4) + ', ' + p.lng.toFixed(4);
     wrap.appendChild(s);
     if (p.name) { var n = document.createElement('div'); n.className = 'pp-sub'; n.textContent = p.name; wrap.appendChild(n); }
+    // v16: IndexedDB 캐시에서 복원된 사진 핀 (썸네일은 세션 한정이라 좌표·시각·파일명만 복원)
+    if (p.cached && !p.url) {
+      var cl = document.createElement('div'); cl.className = 'pp-sub pp-cache';
+      cl.textContent = '캐시됨 (썸네일 재선택 가능)';
+      wrap.appendChild(cl);
+    }
     return wrap;
   }
 
@@ -2270,7 +2296,7 @@
     }
     if (photos.length > PHOTO_SCAN_LIMIT) photos = photos.slice(0, PHOTO_SCAN_LIMIT);
     (async function () {
-      var total = photos.length, withGps = 0, withDate = 0, dup = 0, noExif = 0, noGps = 0, bad = 0, scanned = 0;
+      var total = photos.length, withGps = 0, withDate = 0, dup = 0, noExif = 0, noGps = 0, bad = 0, scanned = 0, thumbBack = 0;
       var fresh = []; // 이번에 새로 추가된 GPS 사진 (최근 것만 File을 들고 있는다)
       photoInfo.hidden = false;
       photoInfo.textContent = '사진 스캔 중… 0 / ' + total + '장';
@@ -2287,8 +2313,16 @@
               var kind = photoKindOf(f) || 'jpeg';
               var rec = { name: f.name || '사진', lat: ex.lat, lng: ex.lng, dateMs: ex.dateMs || null, size: f.size || 0, kind: kind };
               var key = photoKeyOf(rec);
-              if (state.photoKeys[key]) { dup++; }
-              else {
+              if (state.photoKeys[key]) {
+                dup++;
+                // v16: 캐시에서 복원된 사진 핀에 같은 파일을 다시 고르면 그 핀에 썸네일을 다시 연결한다
+                var ex = findPhotoByKey(key);
+                if (ex && ex.cached) {
+                  delete ex.cached;
+                  if (kind === 'jpeg' && !ex.url) { try { ex.url = URL.createObjectURL(f); } catch (e) {} }
+                  thumbBack++;
+                }
+              } else {
                 state.photoKeys[key] = 1;
                 rec.key = key;
                 state.photos.push(rec);
@@ -2320,9 +2354,11 @@
       }
       renderPhotoMarkers();
       updatePhotoExport();
+      if (withGps) persistPhotosCache(); // v16: 추가된 사진 위치 핀을 IndexedDB에 저장
       photoInfo.hidden = false;
       var msg = '사진 총 ' + state.photos.length.toLocaleString() + '장 (GPS) · 이번 스캔 ' + total.toLocaleString() + '장 중 새 위치 ' + withGps.toLocaleString() + '장';
       if (dup) msg += ' · 중복 ' + dup.toLocaleString() + '장 건너뜀';
+      if (thumbBack) msg += ' · 캐시된 핀 썸네일 재연결 ' + thumbBack.toLocaleString() + '장';
       if (noExif) msg += ' · EXIF 없음 ' + noExif.toLocaleString() + '장';
       if (noGps) msg += ' · GPS 없음 ' + noGps.toLocaleString() + '장';
       if (bad) msg += ' · 읽기 실패 ' + bad.toLocaleString() + '장';
@@ -2376,6 +2412,7 @@
         });
         renderPhotoMarkers();
         updatePhotoExport();
+        if (added) persistPhotosCache(); // v16: 불러온 사진 위치 핀도 IndexedDB에 저장
         photoInfo.hidden = false;
         photoInfo.textContent = '사진 위치 JSON 불러옴 · 새 위치 ' + added.toLocaleString() + '곳' + (dup ? ' · 중복 ' + dup.toLocaleString() + '곳 건너뜀' : '') + (bad ? ' · 잘못된 항목 ' + bad.toLocaleString() + '개' : '') + ' — 사진 총 ' + state.photos.length.toLocaleString() + '곳';
         toast('사진 위치 ' + added.toLocaleString() + '곳을 불러왔어요');
@@ -2464,6 +2501,300 @@
   }
 
   // =====================================================================
+  // v16: IndexedDB 로컬 캐시 — 한 번 고른 타임라인(파싱된 데이터셋)과 사진 위치 핀을
+  // 내 기기 브라우저(IndexedDB)에만 저장해 다음 접속 때 다시 고르지 않아도 자동 복원한다.
+  // 서버 전송은 0% — 저장·읽기 모두 브라우저 안에서만 일어난다.
+  // 시크릿 모드·용량 초과(QuotaExceededError)·IndexedDB 미지원에서도 앱은 죽지 않고
+  // 이번 세션 화면만으로 동작하며, 토스트로만 안내한다.
+  // =====================================================================
+  var CACHE_DB_NAME = 'timeline-map-cache-v1';
+  var CACHE_DB_VERSION = 1;
+  var CACHE_KEY = 'current';
+  var cacheDbPromise = null;
+  var cacheSaveSeq = 0;     // 늦게 끝난 이전 저장이 최신 상태를 덮어쓰지 않게
+  var lastCacheSave = null; // 업로드 직후 저장 완료를 기다릴 수 있게 (성공 true / 실패 false)
+  var lastCacheMeta = null; // { fileName, fileSize, savedAt } — UI 표시용
+
+  function openCacheDb() {
+    if (cacheDbPromise) return cacheDbPromise;
+    cacheDbPromise = new Promise(function (resolve, reject) {
+      try {
+        if (!window.indexedDB) { reject(new Error('IndexedDB를 지원하지 않아요')); return; }
+        var req = window.indexedDB.open(CACHE_DB_NAME, CACHE_DB_VERSION);
+        req.onupgradeneeded = function () {
+          try {
+            var db = req.result;
+            if (!db.objectStoreNames.contains('timeline')) db.createObjectStore('timeline');
+            if (!db.objectStoreNames.contains('photos')) db.createObjectStore('photos');
+          } catch (e) {}
+        };
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { reject(req.error || new Error('IndexedDB를 열지 못했어요')); };
+        req.onblocked = function () { reject(new Error('IndexedDB가 다른 탭에서 사용 중이에요')); };
+      } catch (e) { reject(e); }
+    });
+    cacheDbPromise.catch(function () { cacheDbPromise = null; });
+    return cacheDbPromise;
+  }
+
+  function cacheTx(storeName, mode, work) {
+    return openCacheDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx, result;
+        try { tx = db.transaction(storeName, mode); } catch (e) { reject(e); return; }
+        tx.oncomplete = function () { resolve(result); };
+        tx.onerror = function () { reject(tx.error || new Error('IndexedDB 오류')); };
+        tx.onabort = function () { reject(tx.error || new Error('IndexedDB 저장 중단')); };
+        try {
+          var req = work(tx.objectStore(storeName));
+          if (req) req.onsuccess = function () { result = req.result; };
+        } catch (e) { try { tx.abort(); } catch (e2) {} reject(e); }
+      });
+    });
+  }
+  function cacheGet(storeName, key) { return cacheTx(storeName, 'readonly', function (s) { return s.get(key); }); }
+  function cachePut(storeName, key, value) { return cacheTx(storeName, 'readwrite', function (s) { return s.put(value, key); }); }
+  function cacheClearAll() {
+    return openCacheDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        try {
+          var tx = db.transaction(['timeline', 'photos'], 'readwrite');
+          tx.oncomplete = function () { resolve(true); };
+          tx.onerror = function () { reject(tx.error || new Error('IndexedDB 오류')); };
+          tx.onabort = function () { reject(tx.error || new Error('IndexedDB 삭제 중단')); };
+          tx.objectStore('timeline').clear();
+          tx.objectStore('photos').clear();
+        } catch (e) { reject(e); }
+      });
+    });
+  }
+
+  // 파싱된 데이터셋(경량 객체) + 파일 정보를 timeline 저장소에 저장
+  function persistTimelineCache(data, meta, seq) {
+    var mySeq = ++cacheSaveSeq;
+    var rec = {
+      dataset: data, fileName: meta.fileName || 'Timeline.json', fileSize: meta.fileBytes || 0,
+      savedAt: Date.now(), schema: 1
+    };
+    var p = cachePut('timeline', CACHE_KEY, rec).then(function () {
+      if (mySeq !== cacheSaveSeq) return true;
+      if (seq === undefined || seq === loadSeq) {
+        state.cached = true;
+        lastCacheMeta = { fileName: rec.fileName, fileSize: rec.fileSize, savedAt: rec.savedAt };
+        updateCacheUi();
+      }
+      return true;
+    }, function (err) {
+      if (mySeq !== cacheSaveSeq) return false;
+      if (window.console) console.warn('timeline cache save failed', err);
+      toast('캐시 저장 실패 — 시크릿 모드이거나 브라우저 저장 공간이 부족해 이번 화면에서만 볼 수 있어요');
+      return false;
+    });
+    lastCacheSave = p;
+    return p;
+  }
+
+  // 사진 위치 핀 배열([{t,lat,lng,name,kind,size}])을 photos 저장소에 저장
+  function persistPhotosCache() {
+    var items = state.photos.map(function (p) {
+      return {
+        t: p.dateMs || null, lat: Math.round(p.lat * 1e6) / 1e6, lng: Math.round(p.lng * 1e6) / 1e6,
+        name: p.name || '', kind: p.kind || photoKindByName(p.name) || '', size: p.size || 0
+      };
+    });
+    return cachePut('photos', CACHE_KEY, items).then(function () { updateCacheUi(); return true; }, function (err) {
+      if (window.console) console.warn('photo cache save failed', err);
+      toast('사진 위치를 캐시에 저장하지 못했어요 — 저장 공간이 부족하거나 시크릿 모드예요');
+      return false;
+    });
+  }
+
+  function isValidDataset(ds) {
+    return !!(ds && typeof ds === 'object' &&
+      Array.isArray(ds.activities) && Array.isArray(ds.visits) && Array.isArray(ds.clusters) &&
+      Array.isArray(ds.days) && Array.isArray(ds.months) && ds.dayMap && ds.monthMap &&
+      typeof ds.t0 === 'number' && typeof ds.t1 === 'number' && isFinite(ds.t0) && isFinite(ds.t1));
+  }
+
+  // IndexedDB에서 꺼낸 데이터셋의 참조(visit.cluster ↔ cluster.visits)를 다시 연결한다
+  // (구조화 복제는 순환 참조를 보존하지만, 안전하게 id 기준으로 한 번 더 이어 준다)
+  function rehydrateDataset(ds) {
+    var clusters = ds.clusters, visits = ds.visits, i, byId = {};
+    for (i = 0; i < clusters.length; i++) { clusters[i].visits = []; byId[clusters[i].id] = clusters[i]; }
+    for (i = 0; i < visits.length; i++) {
+      var v = visits[i];
+      var cid = (v.cluster && typeof v.cluster === 'object') ? v.cluster.id : v.cluster;
+      var c = byId[cid];
+      if (c) { v.cluster = c; c.visits.push(v); }
+    }
+    ds.topClusters = clusters.slice(0, 10);
+    return ds;
+  }
+
+  // 캐시에서 복원한 사진 위치 핀 (좌표·시각·파일명만 — 썸네일은 세션 한정)
+  function restorePhotosFromCache(items) {
+    if (!Array.isArray(items) || !items.length) return 0;
+    var added = 0;
+    items.forEach(function (it) {
+      if (!it || typeof it !== 'object') return;
+      var lat = +it.lat, lng = +it.lng;
+      if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+      var t = it.t != null ? +it.t : (it.dateMs != null ? +it.dateMs : null);
+      if (t != null && !isFinite(t)) t = null;
+      var rec = {
+        name: typeof it.name === 'string' ? it.name.slice(0, 200) : '사진',
+        lat: lat, lng: lng, dateMs: t, size: +it.size > 0 ? +it.size : 0,
+        kind: it.kind || photoKindByName(it.name) || '', cached: true
+      };
+      var key = photoKeyOf(rec);
+      if (state.photoKeys[key]) return;
+      state.photoKeys[key] = 1;
+      rec.key = key;
+      state.photos.push(rec);
+      added++;
+    });
+    if (added) {
+      renderPhotoMarkers();
+      updatePhotoExport();
+      if (photoInfo) {
+        photoInfo.hidden = false;
+        photoInfo.textContent = '사진 총 ' + state.photos.length.toLocaleString() + '장 (GPS) · 캐시에서 복원 — 캐시됨 (썸네일 재선택 가능)';
+      }
+    }
+    return added;
+  }
+
+  function setNoteButtons(text, btns, kind) {
+    if (!uploadNote) return;
+    uploadNote.hidden = false;
+    uploadNote.className = 'upload-note ' + (kind || '');
+    uploadNote.textContent = '';
+    var sp = document.createElement('span');
+    sp.className = 'un-text';
+    sp.textContent = text;
+    uploadNote.appendChild(sp);
+    if (btns && btns.length) {
+      var row = document.createElement('span');
+      row.className = 'un-actions';
+      btns.forEach(function (b) {
+        var el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'link-btn' + (b.danger ? ' danger' : '');
+        if (b.id) el.id = b.id;
+        el.textContent = b.label;
+        el.addEventListener('click', b.onClick);
+        row.appendChild(el);
+      });
+      uploadNote.appendChild(row);
+    }
+  }
+
+  function showRestoredBanner(rec) {
+    var when = fmtDateTime(rec && rec.savedAt ? rec.savedAt : Date.now());
+    setNoteButtons('저장된 기록 불러옴: ' + ((rec && rec.fileName) || 'Timeline.json') + ' · ' + when, [
+      { id: 'btnNoteDemo', label: '데모 보기', onClick: function () { viewDemoKeepCache(); } },
+      { id: 'btnNoteClear', label: '저장 삭제', danger: true, onClick: function () { clearCacheAndDemo(); } }
+    ], 'ok cache-restored');
+  }
+
+  function showDemoWithCacheBanner() {
+    var m = lastCacheMeta;
+    var t = m ? ('저장된 기록: ' + (m.fileName || 'Timeline.json') + ' (' + fmtDateTime(m.savedAt) + ')') : '저장된 기록 있음';
+    setNoteButtons('데모 보기 중 · ' + t, [
+      { id: 'btnNoteRestore', label: '저장 기록 불러오기', onClick: function () { restoreCache(); } },
+      { id: 'btnNoteClear', label: '저장 삭제', danger: true, onClick: function () { clearCacheAndDemo(); } }
+    ], '');
+  }
+
+  function updateCacheUi() {
+    var st = $('cacheStatus'), bclr = $('btnCacheClear');
+    var has = !!(state.cached && lastCacheMeta);
+    if (st) {
+      st.textContent = has
+        ? ('저장됨: ' + (lastCacheMeta.fileName || 'Timeline.json') + ' · ' + fmtDateTime(lastCacheMeta.savedAt))
+        : '저장된 기록 없음';
+      st.classList.toggle('on', has);
+      st.title = has
+        ? '내 기기 브라우저(IndexedDB)에만 저장된 타임라인 캐시 — 서버로 전송되지 않습니다'
+        : '타임라인을 한 번 올리면 이 브라우저(IndexedDB)에만 저장되어 다음 접속 때 자동으로 열려요';
+    }
+    if (bclr) bclr.disabled = !(has || state.photos.length);
+  }
+
+  // 페이지 로드: IndexedDB에 저장된 타임라인이 있으면 데모 없이 바로 복원, 없으면 데모
+  function restoreCache() {
+    var seq = ++loadSeq;
+    var t0 = performance.now();
+    showProgress(true, 0.08, '저장된 기록 확인 중…');
+    return Promise.all([
+      cacheGet('timeline', CACHE_KEY).catch(function () { return null; }),
+      cacheGet('photos', CACHE_KEY).catch(function () { return null; })
+    ]).then(function (res) {
+      if (seq !== loadSeq) return false;
+      var rec = res && res[0], photos = res && res[1];
+      if (!rec || !isValidDataset(rec.dataset)) {
+        if (rec) cacheClearAll().catch(function () {}); // 손상된 캐시는 정리
+        showProgress(false);
+        return loadDemo().then(function () { updateCacheUi(); return false; });
+      }
+      var ds = rehydrateDataset(rec.dataset);
+      stopPlayback();
+      lastCacheMeta = { fileName: rec.fileName || 'Timeline.json', fileSize: rec.fileSize || 0, savedAt: rec.savedAt || 0 };
+      applyDataset(ds, { source: 'file', fileName: rec.fileName || 'Timeline.json', fileBytes: rec.fileSize || 0, restored: true }, 0, seq);
+      state.restoreMs = Math.round(performance.now() - t0);
+      state.parseMs = state.restoreMs;
+      state.cached = true;
+      updateBadge();
+      var pn = restorePhotosFromCache(photos);
+      updateCacheUi();
+      showProgress(false);
+      showRestoredBanner(rec);
+      if (pn) toast('저장된 기록과 사진 위치 ' + pn.toLocaleString() + '곳을 캐시에서 불러왔어요');
+      return true;
+    }).catch(function (err) {
+      if (seq !== loadSeq) return false;
+      if (window.console) console.warn('cache restore failed', err);
+      showProgress(false);
+      return loadDemo().then(function () { updateCacheUi(); return false; });
+    });
+  }
+
+  // 데모만 보기 (저장된 캐시는 그대로 둔다)
+  function viewDemoKeepCache(opts) {
+    opts = opts || {};
+    if (state.source === 'demo' && !state.restored) {
+      if (!opts.silent) toast(state.cached ? '데모 데이터를 보고 있어요 · 저장된 기록은 남아 있어요' : '이미 데모 데이터를 보고 있어요');
+      return Promise.resolve();
+    }
+    stopPlayback();
+    return loadDemo().then(function () {
+      updateCacheUi();
+      if (state.cached) showDemoWithCacheBanner();
+      else setUploadNote('', '');
+      if (!opts.silent) toast('가상의 데모 데이터로 되돌렸어요' + (state.cached ? ' · 저장된 기록은 남아 있어요' : ''));
+    });
+  }
+
+  // 데모로 되돌리기 + IndexedDB 캐시(타임라인·사진) 삭제
+  function clearCacheAndDemo() {
+    stopPlayback();
+    cacheSaveSeq++;
+    state.cached = false; lastCacheMeta = null;
+    state.photos.forEach(function (p) { if (p.url) { try { URL.revokeObjectURL(p.url); } catch (e) {} } });
+    state.photos = []; state.photoKeys = {};
+    renderPhotoMarkers(); updatePhotoExport();
+    if (photoInfo) { photoInfo.hidden = true; photoInfo.textContent = ''; }
+    return cacheClearAll().catch(function (err) { if (window.console) console.warn('cache clear failed', err); }).then(function () {
+      updateCacheUi();
+      return loadDemo();
+    }).then(function () {
+      updateCacheUi();
+      setUploadNote('', '');
+      toast('저장된 파일 캐시를 지웠습니다.');
+    });
+  }
+
+  // =====================================================================
   // UI wiring
   // =====================================================================
   function toast(msg) {
@@ -2493,10 +2824,10 @@
       // 읽기가 시작된 뒤에 비워서 같은 파일을 다시 골라도 change가 오게 한다
       setTimeout(function () { fileInput.value = ''; }, 0);
     });
-    $('btnDemo').addEventListener('click', function () {
-      if (state.source === 'demo') { toast('이미 데모 데이터를 보고 있어요'); return; }
-      loadDemo().then(function () { toast('가상의 데모 데이터로 되돌렸어요'); });
-    });
+    $('btnDemo').addEventListener('click', function () { viewDemoKeepCache(); });
+    var btnCacheDemo = $('btnCacheDemo'), btnCacheClear = $('btnCacheClear');
+    if (btnCacheDemo) btnCacheDemo.addEventListener('click', function () { viewDemoKeepCache(); });
+    if (btnCacheClear) btnCacheClear.addEventListener('click', function () { clearCacheAndDemo(); });
     $('btnPng').addEventListener('click', exportPng);
 
     // ----- sidebar drawer (mobile) -----
@@ -2688,6 +3019,8 @@
       center: map ? [map.getCenter().lat, map.getCenter().lng] : null, zoom: map ? +map.getZoom().toFixed(2) : null,
       highlight: state.highlight ? { name: state.highlight.label, count: state.highlight.count } : null,
       photos: state.photos.length, tileStyle: tileStyle,
+      cached: !!state.cached, restored: !!state.restored, restoreMs: state.restoreMs || 0,
+      cachedPhotoCount: state.photos.filter(function (p) { return !!p.cached; }).length,
       lastDrawMs: state.lastDrawMs || 0, avgDrawMs: state.drawMsN ? Math.round(state.drawMsSum / state.drawMsN * 100) / 100 : 0, drawMsN: state.drawMsN || 0,
       canvas: canvas ? [canvas.width, canvas.height] : null
     };
@@ -2723,7 +3056,44 @@
     loadText: function (text, name) { return processTimelineText(text, { source: 'file', fileName: name || 'inline.json', fileBytes: text.length }, ++loadSeq); },
     loadDemo: loadDemo,
     focusCluster: focusCluster,
-    exportPng: exportPng
+    exportPng: exportPng,
+    // v16: IndexedDB 로컬 캐시 훅 (검사용)
+    cacheInfo: function () {
+      return Promise.all([
+        cacheGet('timeline', CACHE_KEY).catch(function () { return null; }),
+        cacheGet('photos', CACHE_KEY).catch(function () { return null; })
+      ]).then(function (res) {
+        var rec = res[0], ph = res[1];
+        var out = { hasTimeline: false, hasPhotos: Array.isArray(ph), photoCount: Array.isArray(ph) ? ph.length : 0 };
+        if (rec && rec.dataset) {
+          out.hasTimeline = true;
+          out.fileName = rec.fileName; out.fileSize = rec.fileSize; out.savedAt = rec.savedAt;
+          out.activities = rec.dataset.activities ? rec.dataset.activities.length : 0;
+          out.visits = rec.dataset.visits ? rec.dataset.visits.length : 0;
+          out.clusters = rec.dataset.clusters ? rec.dataset.clusters.length : 0;
+          try {
+            // 순환 참조(visit.cluster ↔ cluster.visits)는 한 번만 세어 구조화 복제 저장 크기에 가깝게 측정
+            var seen = new WeakSet();
+            out.jsonBytes = JSON.stringify(rec.dataset, function (k, v) {
+              if (v && typeof v === 'object') { if (seen.has(v)) return 0; seen.add(v); }
+              return v;
+            }).length;
+          } catch (e) { out.jsonBytes = -1; }
+        }
+        return out;
+      });
+    },
+    cacheEstimate: function () {
+      if (!navigator.storage || !navigator.storage.estimate) return Promise.resolve(null);
+      return navigator.storage.estimate().then(function (e) { return { usage: e.usage, quota: e.quota }; }).catch(function () { return null; });
+    },
+    restoreCache: restoreCache,
+    clearCache: clearCacheAndDemo,
+    viewDemo: viewDemoKeepCache,
+    saveCacheNow: function () {
+      if (!state.data || state.source !== 'file') return Promise.resolve(false);
+      return persistTimelineCache(state.data, { fileName: state.fileName, fileBytes: state.fileBytes }, loadSeq);
+    }
   };
 
   // =====================================================================
@@ -2745,7 +3115,8 @@
 
     bindUI();
     initMap();
-    loadDemo();
+    updateCacheUi();
+    restoreCache(); // v16: 저장된 기록이 있으면 바로 복원, 없으면 가상 데모 로드
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

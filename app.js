@@ -90,13 +90,59 @@
     var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
     return (HEXA[key] = 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')');
   }
-  function parseLL(s) {
-    if (!s || typeof s !== 'string') return null;
-    var i = s.indexOf(',');
-    if (i < 0) return null;
-    var la = parseFloat(s), ln = parseFloat(s.slice(i + 1));
+  // v24: 좌표 표현을 하나로 통합 파싱 — 아이폰 Google 지도 location-history.json의 "geo:37.5665,126.9780",
+  // 안드로이드의 "37.5665°, 126.9780°", "37.5665, 126.9780", [lat,lng], {lat,lng}, {latitudeE7,longitudeE7},
+  // {latLng:...}, {placeLocation:...}, {location:...} 전부 [lat,lng]로 돌려준다.
+  function parseGeo(v, depth) {
+    if (v == null) return null;
+    if (Array.isArray(v)) {
+      if (v.length < 2) return null;
+      var ala = +v[0], aln = +v[1];
+      if (isFinite(ala) && isFinite(aln) && Math.abs(ala) <= 90 && Math.abs(aln) <= 180) return [ala, aln];
+      return null;
+    }
+    if (typeof v === 'object') {
+      if ((depth || 0) > 3) return null;
+      var ela, eln;
+      if (v.latitudeE7 != null && v.longitudeE7 != null) {
+        ela = +v.latitudeE7 / 1e7; eln = +v.longitudeE7 / 1e7;
+        if (isFinite(ela) && isFinite(eln) && Math.abs(ela) <= 90 && Math.abs(eln) <= 180) return [ela, eln];
+        return null;
+      }
+      if (v.lat != null && v.lng != null) {
+        ela = +v.lat; eln = +v.lng;
+        if (isFinite(ela) && isFinite(eln) && Math.abs(ela) <= 90 && Math.abs(eln) <= 180) return [ela, eln];
+        return null;
+      }
+      if (v.latitude != null && v.longitude != null) {
+        ela = +v.latitude; eln = +v.longitude;
+        if (isFinite(ela) && isFinite(eln) && Math.abs(ela) <= 90 && Math.abs(eln) <= 180) return [ela, eln];
+        return null;
+      }
+      var inner = v.latLng != null ? v.latLng : (v.placeLocation != null ? v.placeLocation : (v.location != null ? v.location : (v.point != null ? v.point : (v.geo != null ? v.geo : null))));
+      if (inner != null) return parseGeo(inner, (depth || 0) + 1);
+      return null;
+    }
+    if (typeof v !== 'string') return null;
+    var s = v.replace(/^\uFEFF/, '').trim();
+    if (!s) return null;
+    s = s.replace(/^geo:/i, '');
+    var nums = s.match(/[+-]?\d+(?:\.\d+)?/g);
+    if (!nums || nums.length < 2) return null;
+    var la = parseFloat(nums[0]), ln = parseFloat(nums[1]);
     if (!isFinite(la) || !isFinite(ln) || Math.abs(la) > 90 || Math.abs(ln) > 180) return null;
+    // 남반구·서반구 표기("33.8° S, 151.2° E")가 있으면 부호를 맞춘다
+    if (/\d\s*°?\s*S(?![A-Za-z])/i.test(s) && la > 0) la = -la;
+    if (/\d\s*°?\s*W(?![A-Za-z])/i.test(s) && ln > 0) ln = -ln;
     return [la, ln];
+  }
+  function parseLL(s) { return parseGeo(s); }
+  // v24: 숫자(ms)·ISO 문자열 타임스탬프를 모두 ms로
+  function toMs(v) {
+    if (v == null) return NaN;
+    if (typeof v === 'number') return isFinite(v) && v > 0 ? v : NaN;
+    var t = Date.parse(v);
+    return isFinite(t) ? t : NaN;
   }
   function upperBound(arr, v) { var lo = 0, hi = arr.length; while (lo < hi) { var mid = (lo + hi) >> 1; if (arr[mid] <= v) lo = mid + 1; else hi = mid; } return lo; }
   function lowerBound(arr, v) { var lo = 0, hi = arr.length; while (lo < hi) { var mid = (lo + hi) >> 1; if (arr[mid] < v) lo = mid + 1; else hi = mid; } return lo; }
@@ -273,11 +319,130 @@
     return out;
   }
 
+  // v24: 오류 배너용 JSON 모양 요약 — 값(좌표·주소 등 민감 정보)은 절대 넣지 않고 키 이름과 개수만 적는다
+  function describeJsonKeys(o, max) {
+    if (o == null) return String(o);
+    if (typeof o !== 'object') return typeof o;
+    if (Array.isArray(o)) return '배열 ' + o.length + '개';
+    var ks = Object.keys(o);
+    var lim = max || 6;
+    return '{' + ks.slice(0, lim).join(', ') + (ks.length > lim ? ',…' : '') + '}';
+  }
+  function describeJsonShape(full) {
+    try {
+      var parts = [];
+      if (Array.isArray(full)) {
+        parts.push('최상위 배열 ' + full.length.toLocaleString('en-US') + '개');
+        if (full.length) {
+          var first = full[0];
+          parts.push('첫 항목 ' + describeJsonKeys(first));
+          if (first && typeof first === 'object' && !Array.isArray(first)) {
+            var ks = Object.keys(first);
+            for (var i = 0; i < ks.length && i < 6; i++) {
+              var v = first[ks[i]];
+              if (v && typeof v === 'object' && !Array.isArray(v)) {
+                parts.push(ks[i] + ' ' + describeJsonKeys(v, 5));
+                var k2 = Object.keys(v);
+                for (var j = 0; j < k2.length && j < 5; j++) {
+                  var v2 = v[k2[j]];
+                  if (v2 && typeof v2 === 'object' && !Array.isArray(v2)) { parts.push(k2[j] + ' ' + describeJsonKeys(v2, 6)); break; }
+                  if (Array.isArray(v2) && v2.length && v2[0] && typeof v2[0] === 'object') { parts.push(k2[j] + '[' + v2.length + '] ' + describeJsonKeys(v2[0], 5)); break; }
+                }
+                break;
+              }
+              if (Array.isArray(v) && v.length && v[0] && typeof v[0] === 'object') { parts.push(ks[i] + '[' + v.length + '] ' + describeJsonKeys(v[0], 5)); break; }
+            }
+          }
+        }
+      } else if (full && typeof full === 'object') {
+        var gks = Object.keys(full);
+        parts.push('최상위 객체 ' + describeJsonKeys(full, 8));
+        for (var q = 0; q < gks.length && q < 8; q++) {
+          var gv = full[gks[q]];
+          if (Array.isArray(gv) && gv.length) {
+            parts.push(gks[q] + '[' + gv.length.toLocaleString('en-US') + '] 첫 항목 ' + describeJsonKeys(gv[0], 5));
+            break;
+          }
+        }
+      } else {
+        parts.push('최상위 ' + (full === null ? 'null' : typeof full));
+      }
+      return parts.join(' · ').slice(0, 220);
+    } catch (e) { return ''; }
+  }
+
+  // v24: 구형 Google Takeout Semantic Location History — { timelineObjects: [{ placeVisit }, { activitySegment }] }
+  function convertTimelineObjects(objs) {
+    var out = [];
+    for (var i = 0; i < objs.length; i++) {
+      var o = objs[i];
+      if (!o || typeof o !== 'object') continue;
+      if (o.placeVisit) {
+        var pv = o.placeVisit, loc = pv.location || {}, dur = pv.duration || {};
+        var ll = parseGeo(loc);
+        var st = toMs(dur.startTimestamp), en = toMs(dur.endTimestamp);
+        if (!ll || !isFinite(st)) continue;
+        out.push({
+          startTime: st, endTime: isFinite(en) && en >= st ? en : st,
+          visit: { topCandidate: { placeLocation: ll, semanticType: loc.semanticType || 'UNKNOWN', name: typeof loc.name === 'string' ? loc.name : '', placeId: loc.placeId || '' } }
+        });
+      } else if (o.activitySegment) {
+        var asg = o.activitySegment, d2 = asg.duration || {};
+        var a = parseGeo(asg.startLocation), b = parseGeo(asg.endLocation);
+        var st2 = toMs(d2.startTimestamp), en2 = toMs(d2.endTimestamp);
+        if ((!a && !b) || !isFinite(st2)) continue;
+        if (!a) a = b; if (!b) b = a;
+        var seg = {
+          startTime: st2, endTime: isFinite(en2) && en2 >= st2 ? en2 : st2,
+          activity: { start: a, end: b, distanceMeters: +asg.distance > 0 ? +asg.distance : 0, topCandidate: { type: asg.activityType || 'UNKNOWN' } }
+        };
+        var sp = asg.simplifiedRawPath && asg.simplifiedRawPath.points;
+        if (sp && sp.length) {
+          var tp = [];
+          for (var j = 0; j < sp.length; j++) {
+            var q = sp[j], ql = parseGeo(q && q.latLng), qt = toMs(q && q.timestamp);
+            if (ql && isFinite(qt)) tp.push({ point: ql, time: qt });
+          }
+          if (tp.length) seg.timelinePath = tp;
+        }
+        out.push(seg);
+      }
+    }
+    return out;
+  }
+
+  // v24: Google Takeout 기록 파일 Records.json — { locations: [{ latitudeE7, longitudeE7, timestamp|timestampMs }] }
+  // 30분 이상 끊긴 곳을 기준으로 경로(timelinePath) 묶음으로 바꿔 같은 파이프라인에 태운다.
+  function convertRecordsLocations(locs) {
+    var pts = [];
+    for (var i = 0; i < locs.length; i++) {
+      var r = locs[i];
+      if (!r || typeof r !== 'object') continue;
+      var ll = parseGeo(r);
+      if (!ll) continue;
+      var t = r.timestamp != null ? toMs(r.timestamp) : (r.timestampMs != null ? +r.timestampMs : NaN);
+      if (!isFinite(t)) continue;
+      pts.push({ t: t, lat: ll[0], lng: ll[1] });
+    }
+    pts.sort(function (p, q) { return p.t - q.t; });
+    var out = [], cur = null, prevT = 0;
+    for (var k = 0; k < pts.length; k++) {
+      var p2 = pts[k];
+      if (!cur || p2.t - prevT > 30 * 60000) { cur = { startTime: p2.t, endTime: p2.t, timelinePath: [] }; out.push(cur); }
+      cur.endTime = p2.t;
+      cur.timelinePath.push({ point: [p2.lat, p2.lng], time: p2.t });
+      prevT = p2.t;
+    }
+    return out;
+  }
+
   function parseTimelineText(text) {
     if (!text || !text.replace(/\s+/g, '')) throw new Error('파일이 비어 있어요');
     if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1); // UTF-8 BOM 제거
+    text = text.replace(/^\s+/, '');
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1); // 공백 뒤 BOM도 제거
     var segText = null, profileObj = null;
-    var head = text.slice(0, 64).replace(/^\s+/, '');
+    var head = text.slice(0, 64);
     if (head.charAt(0) === '{') segText = extractBlock(text, 'semanticSegments');
     var profText = text.indexOf('"userLocationProfile"') >= 0 ? extractBlock(text, 'userLocationProfile') : null;
     if (profText) { try { profileObj = JSON.parse(profText); } catch (e) { profileObj = null; } }
@@ -285,15 +450,32 @@
       var segs;
       try { segs = JSON.parse(segText); } catch (e) { throw new Error('semanticSegments 블록을 읽지 못했어요'); }
       if (!Array.isArray(segs)) throw new Error('semanticSegments 형식이 아니에요');
-      return { segments: segs, frequent: extractFrequent(profileObj) };
+      return { segments: segs, frequent: extractFrequent(profileObj), shape: 'semanticSegments ' + segs.length + '개', label: 'semanticSegments' };
     }
     // 형식이 다르면 전체 JSON.parse로 안전하게 (아이폰 location-history.json은 최상위가 배열)
     var full;
     try { full = JSON.parse(text); } catch (e) { throw new Error('JSON 파일이 아니에요'); }
-    var s2 = Array.isArray(full) ? full : (full && full.semanticSegments);
-    if (!Array.isArray(s2)) throw new Error('semanticSegments를 찾지 못했어요');
+    var shape = describeJsonShape(full);
+    var s2 = null, label = '', shapeLog = '';
+    if (Array.isArray(full)) {
+      // 아이폰 Google 지도 location-history.json: 최상위 배열 [{ startTime, endTime, visit|activity|timelinePath }]
+      // (드물게 최상위 배열에 Records.json처럼 latitudeE7 항목만 있는 경우도 받아준다)
+      if (full.length && full[0] && typeof full[0] === 'object' && !full[0].visit && !full[0].activity && !full[0].timelinePath && (full[0].latitudeE7 != null || full[0].longitudeE7 != null)) {
+        s2 = convertRecordsLocations(full); label = 'locations(배열)';
+      } else {
+        s2 = full; label = '세그먼트(배열)';
+      }
+    } else if (full && Array.isArray(full.semanticSegments)) {
+      s2 = full.semanticSegments; label = 'semanticSegments';
+    } else if (full && Array.isArray(full.timelineObjects)) {
+      s2 = convertTimelineObjects(full.timelineObjects); label = 'timelineObjects';
+    } else if (full && Array.isArray(full.locations)) {
+      s2 = convertRecordsLocations(full.locations); label = 'locations(Records.json)';
+    }
+    if (!Array.isArray(s2)) throw new Error('semanticSegments를 찾지 못했어요 · ' + shape);
     var prof2 = full && full.userLocationProfile ? full.userLocationProfile : profileObj;
-    return { segments: s2, frequent: extractFrequent(prof2) };
+    shapeLog = label + ' ' + s2.length.toLocaleString('en-US') + '개';
+    return { segments: s2, frequent: extractFrequent(prof2), shape: shapeLog, label: label, jsonShape: shape };
   }
 
   function buildDataset(parsed, onProgress) {
@@ -307,13 +489,14 @@
         for (; i < end; i++) {
           var s = segs[i];
           if (!s || typeof s !== 'object') continue;
-          var st = Date.parse(s.startTime), en = Date.parse(s.endTime);
+          var st = toMs(s.startTime), en = toMs(s.endTime);
           if (!isFinite(st)) continue;
           if (!isFinite(en) || en < st) en = st;
           if (s.activity) {
             var ac = s.activity;
             var tc = ac.topCandidate || {};
-            var a = parseLL(ac.start && ac.start.latLng), b = parseLL(ac.end && ac.end.latLng);
+            // v24: 아이폰은 ac.start="geo:lat,lng", 안드로이드는 ac.start={latLng:"lat°, lng°"} — parseGeo가 둘 다 읽는다
+            var a = parseGeo(ac.start), b = parseGeo(ac.end);
             if (!a && !b) continue;
             if (!a) a = b; if (!b) b = a;
             rawActs.push({
@@ -323,22 +506,22 @@
             });
           } else if (s.visit) {
             var vc = (s.visit && s.visit.topCandidate) || {};
-            var vl = parseLL(vc.placeLocation && vc.placeLocation.latLng);
+            var vl = parseGeo(vc.placeLocation);
             if (!vl) continue;
             rawVisits.push({
               t0: st, t1: en, lat: vl[0], lng: vl[1],
               sem: vc.semanticType || 'UNKNOWN', name: typeof vc.name === 'string' ? vc.name.trim() : '',
-              pid: vc.placeId || ''
+              pid: vc.placeId || vc.placeID || ''
             });
           } else if (s.timelinePath && s.timelinePath.length) {
             var arr = s.timelinePath, pts = [];
             for (var j = 0; j < arr.length; j++) {
               var it = arr[j];
-              var ll = parseLL(it && it.point);
+              var ll = parseGeo(it && it.point);
               if (!ll) continue;
               // 안드로이드 Timeline.json은 time(ISO), 아이폰 location-history.json은
               // durationMinutesOffsetFromStartTime(시작 + 분)으로 점 시각을 줄 수 있다
-              var tt = it.time ? Date.parse(it.time) : NaN;
+              var tt = toMs(it && it.time);
               if (!isFinite(tt) && it.durationMinutesOffsetFromStartTime != null) {
                 var offMin = parseFloat(it.durationMinutesOffsetFromStartTime);
                 if (isFinite(offMin)) tt = st + offMin * 60000;
@@ -355,7 +538,7 @@
         if (onProgress) onProgress(total ? i / total : 1, i, total);
         if (i < total) { setTimeout(step, 0); return; }
         try {
-          resolve(finalize({ acts: rawActs, visits: rawVisits, paths: rawPaths }, parsed.frequent || []));
+          resolve(finalize({ acts: rawActs, visits: rawVisits, paths: rawPaths }, parsed.frequent || [], parsed.shape || ''));
         } catch (e) { reject(e); }
       }
       step();
@@ -394,7 +577,7 @@
     return t === '집' || t === 'home' || t === '홈' || t === '집 (추정)' || t === '집·직장' || t === 'home (inferred)';
   }
 
-  function finalize(raw, frequent) {
+  function finalize(raw, frequent, shape) {
     var i, k;
     // ----- 경로 점(시간순) -----
     var pathPts = [];
@@ -574,7 +757,7 @@
     for (i = 0; i < visR.length; i++) {
       if (visR[i].t0 < t0) t0 = visR[i].t0; if (visR[i].t1 > t1) t1 = visR[i].t1;
     }
-    if (!isFinite(t0) || t1 <= t0) throw new Error('읽을 수 있는 위치 기록이 없어요');
+    if (!isFinite(t0) || t1 <= t0) throw new Error('읽을 수 있는 위치 기록이 없어요' + (shape ? ' · ' + shape : ''));
 
     return {
       activities: acts, visits: visR, clusters: clusters, topClusters: clusters.slice(0, 10),
@@ -2581,7 +2764,7 @@
       await nextFrame();
       if (seq !== loadSeq) return 0;
       var parsed = parseTimelineText(text);
-      showProgress(true, 0.3, 'semanticSegments ' + parsed.segments.length.toLocaleString() + '개 발견 · rawSignals는 건너뜁니다');
+      showProgress(true, 0.3, (parsed.label && parsed.label !== 'semanticSegments' ? parsed.label : 'semanticSegments') + ' ' + parsed.segments.length.toLocaleString('en-US') + '개 발견 · rawSignals는 건너뜁니다');
       await nextFrame();
       if (seq !== loadSeq) return 0;
       var data = await buildDataset(parsed, function (frac, done, total) {
@@ -2639,8 +2822,8 @@
         if (seq !== loadSeq) return;
         if (window.console) console.warn('Timeline parse failed', err);
         showProgress(false);
-        var msg = err && err.message ? String(err.message).slice(0, 80) : '알 수 없는 오류';
-        setUploadNote('err', '⚠ ' + msg + ' — Google 지도 앱에서 내보낸 타임라인 JSON 파일(Timeline.json)인지 확인해 주세요.');
+        var msg = err && err.message ? String(err.message).slice(0, 300) : '알 수 없는 오류';
+        setUploadNote('err', '⚠ ' + msg + ' — Google 지도 타임라인/기록 JSON(Timeline.json · 아이폰 location-history.json)인지 확인해 주세요.');
         toast('업로드 실패 · ' + msg);
       }
     })();
@@ -2981,15 +3164,19 @@
   var SHARE_STATS_Y = 1314, SHARE_STATS_H = 224;
   var SHARE_TOP_Y = 1570, SHARE_TOP_H = 250;
   var REEL_MS = 15000, REEL_PLAY_MS = 11000, REEL_ZOOM_MS = 13000, REEL_FPS = 30;
-  // v23: WebM(vp9→vp8→webm) 우선 → 최후에 MP4. Android Chrome은 video/mp4;codecs=avc1을
+  // v23: WebM 우선 → 최후에 MP4. Android Chrome은 video/mp4;codecs=avc1을
   // '지원'한다고 보고하면서도 stop()/onstop이 지연·누락되거나 잘린/0바이트 파일을 내는 사례가 있어
   // WebM을 먼저 쓰고, 실패하면 다음 후보로 자동 폴백한다(WebM 미지원 iOS Safari는 자동으로 MP4 선택).
+  // v24: VP8을 첫 후보로 두는 실험은 1080×1920에서 인코더가 실시간을 못 따라가(약 3fps) 오히려 꼬리가 잘렸다.
+  // v23처럼 VP9을 첫 후보로 유지한다(제보된 안드로이드 폰에서도 29fps로 정상 인코딩됨).
   var REEL_MIMES = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4;codecs=avc1', 'video/mp4'];
   var REEL_VIDEO_BPS = 8000000;
   var REEL_TIMESLICE_MS = 250;      // 250ms마다 청크 수집 — stop()이 안 와도 조각이 남는다
   var REEL_SAFETY_MS = 800;         // 15초 도달 후 이 시간이 지나면 무조건 stop() (타이머가 밀려도)
   var REEL_STOP_WATCHDOG_MS = 2500; // stop() 후 이 시간 안에 onstop이 안 오면 requestData()
   var REEL_STOP_HARD_MS = 1800;     // requestData() 후에도 onstop이 없으면 남은 청크로 강제 완료/폴백
+  var REEL_TRUNC_MS = 800;          // v24: 실제 녹화 길이가 15초보다 이만큼 이상 짧으면 '중간에 끊김'으로 판정
+  var REEL_MAX_AUTO_RETRY = 1;      // v24: 끊김 감지 시 자동 재녹화 횟수
 
   var shareState = {
     open: false, key: '', model: null, blob: null, url: '', canvas: null, cardKey: '',
@@ -3001,7 +3188,9 @@
     cancel: false, timer: 0, rec: null, stream: null, frames: 0, startedAt: 0, error: '', chunks: [], rs: null,
     // v23: 후보 코덱 순회·폴백·워치독·Wake Lock 추적
     stage: '', candidates: [], attemptIdx: -1, attempt: null, attempts: [], wakeLock: null,
-    stopTimer: 0, hardTimer: 0, safetyTimer: 0, retryTimer: 0, model: null, canvas: null, ctx: null, assets: null
+    stopTimer: 0, hardTimer: 0, safetyTimer: 0, retryTimer: 0, model: null, canvas: null, ctx: null, assets: null,
+    // v24: 실제 녹화 길이 실측·끊김 여부·화면 가림 일시정지 횟수
+    actualMs: 0, truncated: false, pauseCount: 0, truncRetries: 0
   };
 
   function fmtYmdDot(ms) { var d = new Date(ms); return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()); }
@@ -3973,7 +4162,7 @@
       btnReel.textContent = '🎬 15초 릴스';
       if (reelNoteEl) {
         reelNoteEl.hidden = false;
-        reelNoteEl.textContent = supported ? '15초 · 1080×1920 · 30fps · 브라우저 안에서만 생성'
+        reelNoteEl.textContent = supported ? '15초 · 1080×1920 · 30fps · 브라우저 안에서만 생성 · 다른 앱으로 전환해도 이어서 녹화'
           : '이 브라우저는 영상 녹화(MediaRecorder)를 지원하지 않아요';
       }
     }
@@ -4025,6 +4214,66 @@
     if (reel.wakeLock) { try { reel.wakeLock.release(); } catch (e) {} reel.wakeLock = null; }
   }
 
+  // ---------- v24: 화면 가림(다른 앱 전환·화면 꺼짐) 대응 ----------
+  // 원인: v23까지는 녹화 중 페이지가 hidden이 되면 타이머가 멈추고 canvas.captureStream이
+  // 프레임을 더 내보내지 않아 영상이 그 지점(제보 파일은 6.16초)에서 끝났는데, EBML Duration을
+  // 무조건 15000ms로 패치해 플레이어에는 '15초'로 뜨고 중간에 멈추는 것처럼 보였다.
+  // 수정: hidden이 되는 순간 MediaRecorder.pause() + 애니메이션 시계 정지(일시정지 시간은
+  // 녹화 타임라인에서 제외됨), 다시 보이면 resume()하고 멈춘 지점부터 이어서 녹화한다.
+  function armReelSafety(att) {
+    clearTimeout(reel.safetyTimer); reel.safetyTimer = 0;
+    var elapsed = performance.now() - att.startedAt;
+    var rem = Math.max(0, REEL_MS - elapsed) + REEL_SAFETY_MS;
+    reel.safetyTimer = setTimeout(function () {
+      if (att.closed || att.stopRequested) return;
+      if (reel.status !== 'recording' || reel.attempt !== att) return;
+      reel.progress = 1; updateReelProgress(1);
+      requestStopReel(att);
+    }, rem);
+  }
+  function reelIsHidden() {
+    try { return !!(document.hidden || document.visibilityState === 'hidden'); } catch (e) { return false; }
+  }
+  function pauseReelByHidden(att) {
+    if (!att || att.closed || att.stopRequested || att.pausedAt) return;
+    if (reel.status !== 'recording' || reel.attempt !== att) return;
+    att.pausedAt = performance.now();
+    clearTimeout(reel.timer); reel.timer = 0;
+    clearTimeout(reel.safetyTimer); reel.safetyTimer = 0;
+    try { if (att.rec && att.rec.state === 'recording' && att.rec.pause) att.rec.pause(); } catch (e) {}
+    reel.pauseCount = (reel.pauseCount || 0) + 1;
+    setReelStage('화면이 가려져 잠시 멈춤 — 돌아오면 이어서 녹화합니다');
+  }
+  function resumeReelByHidden(att) {
+    if (!att || att.closed || !att.pausedAt) return;
+    if (reel.status !== 'recording' || reel.attempt !== att) return;
+    var now = performance.now();
+    var gap = now - att.pausedAt;
+    att.pausedAt = 0;
+    att.pausedTotal = (att.pausedTotal || 0) + gap;
+    att.startedAt += gap; // 멈춰 있던 시간만큼 애니메이션 시계를 뒤로 민다 → 끊긴 지점부터 계속
+    att.lastFrame = now;
+    try { if (att.rec && att.rec.state === 'paused' && att.rec.resume) att.rec.resume(); } catch (e) {}
+    acquireReelWakeLock();
+    if (att.stopRequested) return;
+    var tMs = Math.max(0, Math.min(REEL_MS, now - att.startedAt));
+    try { drawReelAt(reel.ctx, reel.model, reel.assets, tMs); } catch (e2) { if (window.console) console.warn('reel resume frame', e2); }
+    att.lastTMs = Math.max(att.lastTMs || 0, tMs);
+    reel.frames++; att.frames++;
+    reel.progress = Math.min(1, tMs / REEL_MS);
+    updateReelProgress(reel.progress);
+    if (tMs >= REEL_MS) { requestStopReel(att); return; }
+    armReelSafety(att);
+    if (att.step) reel.timer = setTimeout(att.step, 30);
+  }
+  function onReelVisibilityChange() {
+    var att = reel.attempt;
+    if (!att || att.closed || reel.cancel || att.stopRequested) return;
+    if (reel.status !== 'recording') return;
+    if (reelIsHidden()) pauseReelByHidden(att);
+    else resumeReelByHidden(att);
+  }
+
   function resetReelForOpen() {
     if (reel.status === 'recording') cancelReel(true);
     clearReelAttemptTimers();
@@ -4056,6 +4305,7 @@
       reel.model = model; reel.canvas = canvas; reel.ctx = ctx; reel.assets = assets;
       reel.candidates = cands; reel.attemptIdx = -1; reel.attempts = []; reel.attempt = null;
       reel.cancel = false; reel.error = ''; reel.frames = 0; reel.chunks = [];
+      reel.actualMs = 0; reel.truncated = false; reel.pauseCount = 0; reel.truncRetries = 0;
       clearReelAttemptTimers();
       setReelNotice('');
       startReelAttempt(0);
@@ -4085,7 +4335,9 @@
     var att = {
       idx: idx, mime: mime, type: reelTypeForMime(mime), ext: reelExtForMime(mime),
       rec: rec, stream: stream, chunks: [], bytes: 0, frames: 0,
-      closed: false, stopRequested: false, startedAt: 0, stopAt: 0
+      closed: false, stopRequested: false, startedAt: 0, stopAt: 0,
+      // v24: 화면 가림 일시정지·마지막으로 그린 애니메이션 시각
+      pausedAt: 0, pausedTotal: 0, lastTMs: 0, lastFrame: 0, step: null
     };
     reel.attempt = att; reel.attemptIdx = idx; reel.rec = rec; reel.stream = stream;
     reel.mime = mime; reel.type = att.type; reel.ext = att.ext; reel.chunks = att.chunks;
@@ -4116,31 +4368,30 @@
 
     var started = performance.now();
     att.startedAt = started; reel.startedAt = started;
-    var lastFrame = started;
+    att.lastFrame = started; att.lastTMs = 0;
     try { drawReelAt(ctx, model, assets, 0); } catch (e3) { if (window.console) console.warn('reel frame 0', e3); }
 
-    // 절대 안전 타이머: step 타이머가 백그라운드 스로틀·긴 프레임으로 밀려도 15.8초에 무조건 stop()
-    reel.safetyTimer = setTimeout(function () {
-      if (att.closed || att.stopRequested) return;
-      if (reel.status !== 'recording' || reel.attempt !== att) return;
-      reel.progress = 1; updateReelProgress(1);
-      requestStopReel(att);
-    }, REEL_MS + REEL_SAFETY_MS);
+    // 절대 안전 타이머: step 타이머가 스로틀·긴 프레임으로 밀려도 15초(+0.8초)에 무조건 stop()
+    armReelSafety(att);
 
     function step() {
       if (reel.cancel || reel.status !== 'recording' || reel.attempt !== att || att.closed) return;
-      if (att.stopRequested) return;
+      if (att.stopRequested || att.pausedAt) return;
+      // 화면이 가려졌으면 visibilitychange가 늦게 와도 여기서 즉시 일시정지한다
+      if (reelIsHidden()) { pauseReelByHidden(att); return; }
       var now = performance.now();
-      var tMs = Math.min(REEL_MS, now - att.startedAt);
-      var dt = Math.max(8, Math.min(80, now - lastFrame)); lastFrame = now;
+      var tMs = Math.min(REEL_MS, Math.max(0, now - att.startedAt));
+      var dt = Math.max(8, Math.min(80, now - att.lastFrame)); att.lastFrame = now;
       reel.rs.dt = dt;
       try { drawReelAt(ctx, model, assets, tMs); } catch (e4) { if (window.console) console.warn('reel frame', e4); }
       reel.frames++; att.frames++;
+      att.lastTMs = tMs;
       reel.progress = Math.min(1, tMs / REEL_MS);
       updateReelProgress(reel.progress);
       if (tMs >= REEL_MS) { requestStopReel(att); return; }
       reel.timer = setTimeout(step, 30);
     }
+    att.step = step;
     reel.timer = setTimeout(step, 30);
   }
 
@@ -4228,42 +4479,158 @@
     toast('릴스 생성에 실패했어요 — ' + reel.error);
   }
 
-  // MediaRecorder가 맨 앞에 만드는 WebM는 헤더(Info)에 Duration이 없어 <video> duration이 Infinity,
-  // 저장한 파일도 재생 시간이 안보인다. 우리가 녹화한 길이는 정확히 15초(REEL_MS)라,
-  // EBML을 최소한만 손봐 Info에 Duration(0x4489, float64 ms)을 끼워 넣는다 — 실패하면 원본 그대로.
-  function patchWebmDurationBlob(blob, durationMs) {
+  // ---------- v24: WebM 실제 길이 실측 + Duration 헤더 패치 ----------
+  // MediaRecorder가 만든 WebM의 Info에는 Duration이 없고, v23은 무조건 15000ms를 박아 넣었다.
+  // 그러면 중간에 끊긴 6초짜리 영상도 플레이어에 "15초"로 뜨고 6초에서 멈춘 것처럼 보인다.
+  // 그래서 EBML을 직접 훑어 마지막 프레임 타임스탬프(ms)를 재고, 그 실측값만 Duration으로 넣는다.
+  function ebmlReadVint(u, p, isId) {
+    if (p < 0 || p >= u.length) return null;
+    var b = u[p];
+    if (!b) return null;
+    var mask = 0x80, len = 1;
+    while (len <= 8 && !(b & mask)) { mask >>= 1; len++; }
+    if (len > 8 || p + len > u.length) return null;
+    var val = 0, i;
+    if (isId) { for (i = 0; i < len; i++) val = val * 256 + u[p + i]; }
+    else {
+      val = b & (mask - 1);
+      for (i = 1; i < len; i++) val = val * 256 + u[p + i];
+    }
+    var unknown = false;
+    if (!isId) {
+      unknown = ((b & (mask - 1)) === (mask - 1));
+      for (i = 1; i < len && unknown; i++) if (u[p + i] !== 0xFF) unknown = false;
+    }
+    return { val: val, len: len, unknown: unknown };
+  }
+  function ebmlUint(u, p, len) {
+    var v = 0;
+    for (var i = 0; i < len && p + i < u.length; i++) v = v * 256 + u[p + i];
+    return v;
+  }
+  function measureWebmMs(u) {
+    try {
+      var n = u.length;
+      if (n < 40 || u[0] !== 0x1A || u[1] !== 0x45 || u[2] !== 0xDF || u[3] !== 0xA3) return 0;
+      var hs = ebmlReadVint(u, 4, false);
+      if (!hs || hs.unknown) return 0;
+      var p = 4 + hs.len + hs.val;
+      var sid = ebmlReadVint(u, p, true);
+      if (!sid || sid.val !== 0x18538067) return 0;
+      var ssz = ebmlReadVint(u, p + sid.len, false);
+      if (!ssz) return 0;
+      p = p + sid.len + ssz.len;
+      var segEnd = ssz.unknown ? n : Math.min(n, p + ssz.val);
+      var tcScale = 1000000, maxTc = 0;
+      function blockRel(data) {
+        var t = ebmlReadVint(u, data, false);
+        if (!t || data + t.len + 2 > n) return null;
+        var rel = (u[data + t.len] << 8) | u[data + t.len + 1];
+        if (rel & 0x8000) rel -= 0x10000;
+        return rel;
+      }
+      while (p < segEnd) {
+        var eid = ebmlReadVint(u, p, true);
+        if (!eid) break;
+        var esz = ebmlReadVint(u, p + eid.len, false);
+        if (!esz) break;
+        var data = p + eid.len + esz.len;
+        if (eid.val === 0x1549A966 && !esz.unknown) { // Info
+          var q = data, qe = Math.min(n, data + esz.val);
+          while (q < qe) {
+            var iid = ebmlReadVint(u, q, true); if (!iid) break;
+            var isz = ebmlReadVint(u, q + iid.len, false); if (!isz || isz.unknown) break;
+            if (iid.val === 0x2AD7B1) tcScale = ebmlUint(u, q + iid.len + isz.len, isz.val) || 1000000;
+            q = q + iid.len + isz.len + isz.val;
+          }
+          p = data + esz.val;
+        } else if (eid.val === 0x1F43B675) { // Cluster
+          var sub = data, clusterTc = 0;
+          while (sub < n) {
+            var cid = ebmlReadVint(u, sub, true);
+            if (!cid) { sub = n; break; }
+            if (cid.val === 0x1F43B675 || cid.val === 0x1549A966 || cid.val === 0x1654AE6B || cid.val === 0x1C53BB6B || cid.val === 0x1254C367 || cid.val === 0x114D9B74) break;
+            var csz = ebmlReadVint(u, sub + cid.len, false);
+            if (!csz) { sub = n; break; }
+            var cdata = sub + cid.len + csz.len;
+            if (cid.val === 0xE7) {
+              clusterTc = ebmlUint(u, cdata, csz.val);
+            } else if (cid.val === 0xA3 || cid.val === 0xA1) {
+              var rel = blockRel(cdata);
+              if (rel != null) { var at = (clusterTc + rel) * tcScale / 1e6; if (at > maxTc) maxTc = at; }
+            } else if (cid.val === 0xA0 && !csz.unknown) { // BlockGroup → Block(A1)
+              var r = cdata, rend = Math.min(n, cdata + csz.val);
+              while (r < rend) {
+                var gid = ebmlReadVint(u, r, true); if (!gid) break;
+                var gsz = ebmlReadVint(u, r + gid.len, false); if (!gsz) break;
+                var gdata = r + gid.len + gsz.len;
+                if (gid.val === 0xA1) {
+                  var rel2 = blockRel(gdata);
+                  if (rel2 != null) { var at2 = (clusterTc + rel2) * tcScale / 1e6; if (at2 > maxTc) maxTc = at2; }
+                }
+                r = gdata + gsz.val;
+              }
+            }
+            if (csz.unknown) { sub = n; break; }
+            sub = cdata + csz.val;
+          }
+          if (esz.unknown) { if (sub >= n) break; p = sub; }
+          else { p = data + esz.val > n ? n : data + esz.val; }
+        } else {
+          if (esz.unknown) break;
+          p = data + esz.val;
+          if (p > n) break;
+        }
+      }
+      return maxTc;
+    } catch (e) { return 0; }
+  }
+  function patchWebmDurationBytes(u, durationMs) {
+    try {
+      if (!u || u.length < 64) return null;
+      if (u[0] !== 0x1A || u[1] !== 0x45 || u[2] !== 0xDF || u[3] !== 0xA3) return null;
+      var lim = Math.min(u.length - 12, 256), i, pos = -1;
+      for (i = 4; i < lim; i++) {
+        if (u[i] === 0x15 && u[i + 1] === 0x49 && u[i + 2] === 0xA9 && u[i + 3] === 0x66) { pos = i; break; }
+      }
+      if (pos < 0) return null;
+      var sp = pos + 4, first = u[sp], vlen = 1, k;
+      for (k = 0; k < 8; k++) { if (first & (0x80 >> k)) { vlen = k + 1; break; } }
+      if (vlen !== 1) return null;
+      var sizeVal = first & 0x7f, end = sp + 1 + sizeVal;
+      if (end + 4 > u.length || sizeVal + 11 > 0x7f) return null;
+      for (i = sp + 1; i < end - 1; i++) { if (u[i] === 0x44 && u[i + 1] === 0x89) return null; } // 이미 Duration이 있으면 원본
+      var out = new Uint8Array(u.length + 11);
+      out.set(u.subarray(0, sp), 0);
+      out[sp] = 0x80 | (sizeVal + 11);
+      out.set(u.subarray(sp + 1, end), sp + 1);
+      out[end] = 0x44; out[end + 1] = 0x89; out[end + 2] = 0x88;
+      new DataView(out.buffer).setFloat64(end + 3, durationMs, false);
+      out.set(u.subarray(end), end + 11);
+      return out;
+    } catch (e) { return null; }
+  }
+  function finalizeWebmBlob(blob, fallbackMs) {
     return new Promise(function (resolve) {
       try {
         var fr = new FileReader();
-        fr.onerror = function () { resolve(null); };
+        fr.onerror = function () { resolve({ blob: blob, durationMs: fallbackMs || 0, measured: false }); };
         fr.onload = function () {
           try {
             var u = new Uint8Array(fr.result);
-            if (u.length < 64 || u[0] !== 0x1a || u[1] !== 0x45 || u[2] !== 0xdf || u[3] !== 0xa3) { resolve(null); return; }
-            var lim = Math.min(u.length - 12, 256), i, pos = -1;
-            for (i = 4; i < lim; i++) {
-              if (u[i] === 0x15 && u[i + 1] === 0x49 && u[i + 2] === 0xa9 && u[i + 3] === 0x66) { pos = i; break; }
-            }
-            if (pos < 0) { resolve(null); return; }
-            var sp = pos + 4, first = u[sp], vlen = 1, k;
-            for (k = 0; k < 8; k++) { if (first & (0x80 >> k)) { vlen = k + 1; break; } }
-            if (vlen !== 1) { resolve(null); return; }
-            var sizeVal = first & 0x7f, end = sp + 1 + sizeVal;
-            if (end + 4 > u.length || sizeVal + 11 > 0x7f) { resolve(null); return; }
-            for (i = sp + 1; i < end - 1; i++) { if (u[i] === 0x44 && u[i + 1] === 0x89) { resolve(null); return; } } // 이미 Duration이 있으면 원본
-            var out = new Uint8Array(u.length + 11);
-            out.set(u.subarray(0, sp), 0);
-            out[sp] = 0x80 | (sizeVal + 11);
-            out.set(u.subarray(sp + 1, end), sp + 1);
-            out[end] = 0x44; out[end + 1] = 0x89; out[end + 2] = 0x88;
-            new DataView(out.buffer).setFloat64(end + 3, durationMs, false);
-            out.set(u.subarray(end), end + 11);
-            resolve(new Blob([out], { type: 'video/webm' }));
-          } catch (e) { resolve(null); }
+            var measured = measureWebmMs(u);
+            var actual = measured > 0 ? measured + 33 : (fallbackMs || 0);
+            var patched = measured > 0 ? patchWebmDurationBytes(u, actual) : null;
+            resolve({ blob: patched ? new Blob([patched], { type: 'video/webm' }) : blob, durationMs: actual, measured: measured > 0 });
+          } catch (e) { resolve({ blob: blob, durationMs: fallbackMs || 0, measured: false }); }
         };
         fr.readAsArrayBuffer(blob);
-      } catch (e0) { resolve(null); }
+      } catch (e0) { resolve({ blob: blob, durationMs: fallbackMs || 0, measured: false }); }
     });
+  }
+  function fmtReelSec(ms) {
+    var s = Math.max(0, ms / 1000);
+    return (Math.round(s * 10) / 10).toFixed(1) + '초';
   }
 
   function reelAttemptSucceeded(att, blob) {
@@ -4271,13 +4638,28 @@
     releaseReelWakeLock();
     if (reel.status !== 'recording' || reel.attempt !== att) return;
     setReelStage('마무리 인코딩 중… 100%');
+    function done(durationMs, outBlob) {
+      if (reel.status !== 'recording' || reel.attempt !== att) return;
+      var actualMs = durationMs > 0 ? durationMs : Math.max(0, (att.lastTMs || 0) + 33);
+      att.actualMs = actualMs;
+      // v24: 실측 길이가 15초보다 크게 짧으면(화면 꺼짐·페이지 중단 등으로 프레임이 끊김) 한 번 자동 재녹화
+      if (actualMs < REEL_MS - REEL_TRUNC_MS && (reel.truncRetries || 0) < REEL_MAX_AUTO_RETRY) {
+        reel.truncRetries = (reel.truncRetries || 0) + 1;
+        if (window.console) console.warn('[timeline-map] reel truncated at', Math.round(actualMs), 'ms — auto retry', reel.truncRetries);
+        setReelNotice(fmtReelSec(actualMs) + '에서 끊겨 자동으로 다시 녹화 중… (' + reel.truncRetries + '/' + REEL_MAX_AUTO_RETRY + ')', 'warn');
+        setReelStage('다시 녹화 중…');
+        reel.progress = 0; if (reelBarFillEl) reelBarFillEl.style.width = '0%';
+        reel.retryTimer = setTimeout(function () { startReelAttempt(att.idx); }, 180);
+        return;
+      }
+      applyReelDone(att, outBlob, actualMs);
+    }
     if (att.ext === 'webm') {
-      patchWebmDurationBlob(blob, REEL_MS).then(function (b2) {
-        if (reel.status !== 'recording' || reel.attempt !== att) return;
-        applyReelDone(att, b2 || blob);
-      }, function () { if (reel.status === 'recording' && reel.attempt === att) applyReelDone(att, blob); });
+      finalizeWebmBlob(blob, (att.lastTMs || 0) + 33).then(function (res) {
+        done(res.durationMs, res.blob || blob);
+      }, function () { done(0, blob); });
     } else {
-      applyReelDone(att, blob);
+      done((att.lastTMs || 0) + 33, blob);
     }
   }
 
@@ -4301,12 +4683,15 @@
     }, 350);
   }
 
-  function applyReelDone(att, blob) {
+  function applyReelDone(att, blob, actualMs) {
     if (reel.url) { try { URL.revokeObjectURL(reel.url); } catch (e4) {} }
+    var durMs = actualMs > 0 ? actualMs : REEL_MS;
+    var truncated = durMs < REEL_MS - REEL_TRUNC_MS;
     reel.blob = blob; reel.size = blob.size; reel.url = URL.createObjectURL(blob);
     reel.type = att.type; reel.ext = att.ext; reel.mime = att.mime;
+    reel.actualMs = durMs; reel.truncated = truncated;
     reel.status = 'done'; reel.progress = 1;
-    reel.attempts.push({ mime: att.mime, bytes: blob.size, ok: true, reason: '' });
+    reel.attempts.push({ mime: att.mime, bytes: blob.size, ok: true, reason: truncated ? ('끊김 ' + Math.round(durMs) + 'ms') : '' });
     reel.attempt = null;
     shareState.reelPreview = true;
     if (shareVideoEl) {
@@ -4316,17 +4701,19 @@
       fixReelVideoDuration(shareVideoEl);
     }
     if (shareImgEl) shareImgEl.hidden = true;
-    if (reelSizeEl) reelSizeEl.textContent = '15초 · 1080×1920 · ' + (blob.size / 1048576).toFixed(1) + ' MB · ' + att.ext.toUpperCase();
+    // v24: 길이는 지어내지 않고 실측값을 그대로 표시한다
+    if (reelSizeEl) reelSizeEl.textContent = (truncated ? '⚠ ' : '') + fmtReelSec(durMs) + ' · 1080×1920 · ' + (blob.size / 1048576).toFixed(1) + ' MB · ' + att.ext.toUpperCase();
     // v23: 진짜 <a download> 링크 — 모바일 크롬에서 직접 탭하면 그대로 저장된다
     if (btnReelSave) {
       btnReelSave.setAttribute('href', reel.url);
       btnReelSave.setAttribute('download', 'timeline-recap.' + att.ext);
       btnReelSave.removeAttribute('aria-disabled');
     }
-    setReelNotice('');
+    if (truncated) setReelNotice('영상이 ' + fmtReelSec(durMs) + '에서 끊겼어요 — 화면을 켜 둔 채로 다시 시도해 주세요', 'warn');
+    else setReelNotice('');
     updateReelProgress(1);
     updateReelUi('done');
-    if (window.console) console.log('[timeline-map] reel ready:', att.type, blob.size, 'bytes,', att.frames, 'frames, mime', att.mime);
+    if (window.console) console.log('[timeline-map] reel ready:', att.type, blob.size, 'bytes,', att.frames, 'frames, actualMs', Math.round(durMs), truncated ? '(truncated)' : '', 'mime', att.mime);
   }
 
   function cancelReel(silent) {
@@ -4378,6 +4765,7 @@
     return {
       status: reel.status, progress: Math.round(reel.progress * 1000) / 1000, bytes: reel.size,
       mime: reel.mime, type: reel.type, ext: reel.ext, frames: reel.frames, error: reel.error,
+      actualMs: Math.round(reel.actualMs || 0), truncated: !!reel.truncated, pauseCount: reel.pauseCount || 0, truncRetries: reel.truncRetries || 0,
       url: reel.url, supported: !!pickReelMime(), stage: reel.stage,
       mimeList: reelMimeList(), attemptIdx: reel.attemptIdx,
       attempts: reel.attempts.map(function (a) { return { mime: a.mime, bytes: a.bytes, ok: a.ok, reason: a.reason }; }),
@@ -5028,7 +5416,10 @@
         return { duration: v.duration, w: v.videoWidth, h: v.videoHeight, ready: v.readyState, paused: v.paused, currentTime: v.currentTime, hidden: v.hidden };
       },
       blobUrl: function () { return reel.url || ''; },
-      frameData: function () { try { return reel.canvas ? reel.canvas.toDataURL('image/png') : ''; } catch (e) { return ''; } }
+      frameData: function () { try { return reel.canvas ? reel.canvas.toDataURL('image/png') : ''; } catch (e) { return ''; } },
+      // v24 검사용: 지금 녹화를 정상 종료(짧게 끊긴 상황 재현) · WebM 실측 길이 함수
+      stopNow: function () { if (reel.attempt) requestStopReel(reel.attempt); },
+      webmMs: function (u8) { return measureWebmMs(u8); }
     },
     // v16: IndexedDB 로컬 캐시 훅 (검사용)
     cacheInfo: function () {
@@ -5094,6 +5485,9 @@
 
     bindUI();
     initMap();
+    document.addEventListener('visibilitychange', onReelVisibilityChange);
+    document.addEventListener('freeze', function () { if (reel.attempt) pauseReelByHidden(reel.attempt); });
+    document.addEventListener('resume', function () { if (reel.attempt && !reelIsHidden()) resumeReelByHidden(reel.attempt); });
     updateCacheUi();
     restoreCache(); // v16: 저장된 기록이 있으면 바로 복원, 없으면 가상 데모 로드
     // v17: 화면 폭이 바뀌면 HUD 진행 표시(데스크톱/모바일 축약)를 다시 계산

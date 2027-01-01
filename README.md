@@ -48,6 +48,21 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 
 ---
 
+## v28 모바일 검수 · 겹침 수정 · 성능 (2027-01-01)
+
+- **이동수단 막대 겹침 수정(최우선)**: `차량·대중교통`처럼 긴 라벨이 고정 64px 그리드 열을 넘쳐 보라색 막대 위에 겹치던 문제를 **2단 그리드**로 바꿔 없앴다 — 윗줄 `라벨 + 수치`(`minmax(0,1fr) auto`), 아랫줄 `전체 폭 막대`(`grid-template-areas:"label val" "track track"`). 어떤 폭(320px~)·어떤 라벨 길이에서도 겹침 0. 라벨에는 말줄임(`text-overflow:ellipsis`) 안전장치.
+- **모바일 전 화면 전수 검수(320·360·390·412px)**: 초기·재생 중·드로어(개요/이동수단/월별/자주 간 곳/일자별)·공유 카드(15초/30초)·릴스 진행·릴스 완료·안내 섹션(FAQ 펼침)의 **Bounding Box 겹침 0건 · 텍스트 넘침/잘림 0건 · 가로 스크롤 0px**.
+- **터치 타깃 40×40px 이상(≤1023px)**: 아이콘 버튼 42 · `.btn` 42 · `.btn-sm` 40 · 재생/이전/다음/초기화/범위 버튼 40~42 · 연도/월/일 셀렉트·`전체` 40 · 하루당 스테퍼 40 · 스크러버 40 · 지도 스타일 토글 40 · Leaflet 줌 ± 40 · 집 제외/집으로 숨기기 40 · 장소·일자 행 44 · 릴스 길이 세그먼트 40 · 공유 카드 버튼 40~42 · FAQ 요약 44. 인라인 텍스트 링크(`파일 선택`·`전체 보기`·`사용 방법…`·`이미지로 보기`)는 레이아웃을 유지한 채 보이지 않는 `::after`로 40px 터치 영역을 확장(`elementFromPoint` 4점 검증).
+- **월별 이동 모바일 6열×2행 그리드(≤600px)**: 12개월을 한 줄에 16~21px 폭으로 밀어 넣어 값(`10.4k`)이 옆 칸을 침범하던 문제 해결 — 칸 폭 ≥ 40px, 값·월 라벨이 칸 안에 들어온다. 모바일 드로어 폭은 `min(calc(100vw - 24px), 360px)`로 살짝 넓혀 카드 여백 확보.
+- **자주 간 곳(≤340px)**: `최근 12월 30일` → `12.30`으로 줄여 320px에서도 설명이 잘리지 않는다(`innerWidth` 변경 시 자동 재렌더).
+- **성능 — drawCanvas 약 2배 빨라짐**: ① 활동 좌표의 Web Mercator 정규 좌표를 `Float64Array`(`a._mx`,`a._my`)로 1회 캐시하고 프레임마다 `merc*S - pixelOrigin` 곱·뺄셈만(Leaflet `latLngToContainerPoint` 삼각함수·`L.Point` 할당 제거, 실측 오차 ≤ 0.5px) ② `proj`/`shiftFor`/`lngVisible` 클로저·`paths` 객체·`labelQueue`/`labelRects` 배열·`Path2D`(이동수단 3개 재사용 풀) 매 프레임 할당 제거 ③ 라벨 폭 `measureText` 문자열 캐시 ④ 화면 밖 클러스터는 방문 집계 전에 컬링 ⑤ `clusterKey()` 결과 클러스터에 1회 캐시(매 프레임 `toFixed` 문자열 생성 제거). 실측(390×844·DPR2·CPU 4× 스로틀·33.6MB 실제 Timeline.json): `drawCanvas` 평균 4.38→2.24ms(중간 구간) · 4.72→2.49ms(후반) · 아웃트로 5.50→2.51ms, p95 6.8→3.8ms.
+- **DOM 갱신 스로틀**: `updateTimeUI()`가 같은 문자열이면 DOM 쓰기 생략, 재생 중 진행바(`scrubber.value`·`--p`)·진행 라벨·`hudMove`·`hudKm`는 **≈12Hz(80~90ms)** 로 제한하고 일시정지·끝 프레임에서 정확값으로 강제 갱신. `hudMoveText`의 `toLocaleString` 매 프레임 호출 제거(값별 캐시). `updateHudCursor`는 모드/장소가 같으면 style·textContent 쓰기 생략. 실측 4초 창: Layout 220→105회, RecalcStyle 344→197회, Script 705→510ms, JS+스타일+레이아웃/프레임 10.8→7.6ms.
+- **KeepTileLayer 타일 상한**: `_pruneTiles`에 `maxKeptTiles`(기본 180) 상한을 추가해 줌·팬을 오래 반복해도 타일 DOM·메모리가 무한정 쌓이지 않게 함(스트레스 3회전 최대 DOM 70장). `_updateOpacity` 페이드 rAF는 bound 함수 1회만 생성. 정지 시 rAF 0회 유지 확인.
+- **죽은 코드 정리**: CSS `.privacy-pill`·`.top-actions`·`.chk`·`.pp-noimg`·`.pp-iso`·`.iso-badge`·`.tl-hide`·`.leaflet-pane.tl-overlay-pane`·`#btnDemo`·`#btnPng` 제거, JS `fmtFullDateTime`·`isHomeSemType`·`setFollow`·`lerpN`·`periodBounds` 제거.
+- 캐시 버스팅 `styles.css?v=28` · `app.js?v=28` · `version.json` `{ "version": 28 }`.
+
+---
+
 ## v27 이동수단 3종 통합 + 자동 최신 버전 갱신 (2027-01-01)
 
 - **이동수단 딱 3종**: `도보`(walking, `#6EE7A0`) · `차량·대중교통`(vehicle, `#C792EA`) · `항공·배`(flight, `#FF7A59`). 러닝·등산·조깅 → 도보, 지하철·기차·트램·버스·차량·자전거·오토바이 → 차량·대중교통, 비행·여객선·배 → 항공·배. 파서(`modeOf`) · 데모 · 캐시 정규화(`normalizeModes`) · 범례 · 필터 · 통계 막대 · 지도 색/굵기 · 카메라 줌 · 공유 카드 · 릴스 전 구간이 같은 3종을 쓴다. 미분류(`UNKNOWN`)와 `activity`가 없는 경로-only 파일은 `차량·대중교통`으로 묶어 목록·범례·통계가 항상 3종을 넘지 않는다. 예전 IndexedDB 캐시의 `running`/`subway`/`train`/`bus`/`car`/`cycling`/`moto`/`other` 키는 열자마자 자동 변환된다.
@@ -87,7 +102,7 @@ web-apps/timeline-map/
 ├── app.js                파싱 · 집계 · Canvas 렌더 · 재생 · UI · 공유 카드/릴스
 ├── demo-data.js          가상의 세계 일주 데모 Timeline (8개 도시 · 장거리 비행 8편 · 12개월)
 ├── vendor/leaflet/       Leaflet 1.9.4 (BSD-2, 오프라인 벤더링)
-├── version.json          현재 배포 버전 `{ "version": 27 }` — index.html 인라인 스크립트가 이 값을 읽어 자동 새로고침
+├── version.json          현재 배포 버전 `{ "version": 28 }` — index.html 인라인 스크립트가 이 값을 읽어 자동 새로고침
 └── README.md
 ```
 
@@ -164,7 +179,7 @@ Framework Preset: **Other**, Build Command 없음, Output Directory `.`
 - 타일을 바꾸려면 `app.js`의 `TILE_DEFS` 객체만 수정하면 됩니다. 실패 시 폴백 순서: `dark → osm → street`.
 - Esri 타일은 최대 네이티브 줌 16이라 그 이상은 확대(업스케일)해서 보여줍니다(`maxNativeZoom: 16`).
 - **깜박임(까맣게 빔) 방지**: Leaflet `Map._resetView`는 `setView(animate:false)`마다 `viewprereset`을 쏘고 GridLayer는 그때마다 `_invalidateAll()`로 모든 타일을 지웁니다. 이 앱은 카메라가 매 프레임 `setView`를 부르므로, `KeepTileLayer`(`L.TileLayer` 확장)로 (1) 전체 무효화·로딩 취소를 막고 (2) 새 레벨 타일이 다 오기 전까지 이전 레벨 타일을 로드 즉시 불투명하게 밑에 유지하며 (3) 빠른 확대·축소 중 타일 레벨 전환을 200ms 스로틀(±2단계 안)합니다. 그 밑에 항상 깔린 저줌 베이스(z4 고정, `maxNativeZoom: 4`)와 배경색 `#1b2026`(Esri 바다톤)이 있어 어떤 순간에도 화면이 비지 않습니다.
-- 캐시 버스팅: `index.html`의 `styles.css?v=27`, `app.js?v=27` · `version.json` + `window.__APP_VERSION` + `?v=N` 함께 증가.
+- 캐시 버스팅: `index.html`의 `styles.css?v=28`, `app.js?v=28` · `version.json` + `window.__APP_VERSION` + `?v=N` 함께 증가.
 
 ---
 

@@ -58,14 +58,6 @@ ol{padding:0;list-style:none}
 .brand-text{display:flex;flex-direction:column;line-height:1.15;min-width:0}
 .brand-text strong{font-size:15.5px;letter-spacing:.2px;white-space:nowrap}
 .brand-text span{font-size:11px;color:var(--dim);white-space:nowrap}
-.privacy-pill{
-  display:inline-flex;align-items:center;gap:6px;margin-left:6px;
-  padding:5px 11px;border-radius:999px;font-size:12px;color:#bfe8d0;
-  background:rgba(110,231,160,.09);border:1px solid rgba(110,231,160,.25);
-  white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis;
-}
-.privacy-pill svg{flex:0 0 auto}
-.top-actions{margin-left:auto;display:flex;align-items:center;gap:8px;flex:0 0 auto}
 .btn{
   display:inline-flex;align-items:center;justify-content:center;gap:6px;
   height:36px;padding:0 13px;border-radius:10px;border:1px solid var(--line-2);
@@ -134,11 +126,7 @@ ol{padding:0;list-style:none}
 .privacy-note{font-size:11.5px;color:#a9dfbd;margin-top:9px;line-height:1.5}
 .privacy-note b{color:#cbf3d9}
 .upload-row{display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap}
-.chk{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--dim);cursor:pointer;min-height:32px}
-.chk input{accent-color:var(--accent);width:15px;height:15px}
 .btn[disabled]{opacity:.42;cursor:not-allowed}
-.pp-noimg.pp-iso{display:flex;align-items:center;justify-content:center;gap:6px}
-.iso-badge{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.4px;color:#171207;background:var(--accent);border-radius:5px;padding:2px 6px;line-height:1.4}
 .load-progress{margin-top:10px}
 .load-bar{height:5px;border-radius:5px;background:var(--panel-2);overflow:hidden}
 .load-bar i{display:block;height:100%;width:0%;background:linear-gradient(90deg,var(--accent),#ff9f43);transition:width .15s}
@@ -168,18 +156,19 @@ ol{padding:0;list-style:none}
 /* bars */
 .bars{display:flex;flex-direction:column;gap:5px}
 .bar-row{
-  display:grid;grid-template-columns:64px minmax(0,1fr) auto;align-items:center;gap:8px;
-  width:100%;padding:5px 6px;border-radius:9px;border:1px solid transparent;background:transparent;text-align:left;
-  min-height:32px;
+  display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"label val" "track track";
+  align-items:center;gap:6px 8px;
+  width:100%;padding:7px 6px;border-radius:9px;border:1px solid transparent;background:transparent;text-align:left;
+  min-height:44px;
 }
 button.bar-row:hover{background:rgba(255,255,255,.05)}
 button.bar-row[aria-pressed="false"]{opacity:.38}
 button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
-.bar-label{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;white-space:nowrap}
-.bar-label i{width:9px;height:9px;border-radius:50%;flex:0 0 auto;box-shadow:0 0 0 2px rgba(255,255,255,.08)}
-.bar-track{height:8px;border-radius:6px;background:rgba(255,255,255,.06);overflow:hidden}
+.bar-label{grid-area:label;display:block;min-width:0;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}
+.bar-label i{display:inline-block;vertical-align:middle;width:9px;height:9px;border-radius:50%;margin-right:6px;box-shadow:0 0 0 2px rgba(255,255,255,.08)}
+.bar-track{grid-area:track;width:100%;min-width:0;height:8px;border-radius:6px;background:rgba(255,255,255,.06);overflow:hidden}
 .bar-fill{display:block;height:100%;border-radius:6px;min-width:2px}
-.bar-val{font-size:11.5px;color:var(--dim);white-space:nowrap;text-align:right}
+.bar-val{grid-area:val;font-size:11.5px;color:var(--dim);white-space:nowrap;text-align:right}
 .bar-val b{color:var(--ink);font-weight:700}
 .bars-empty{font-size:12px;color:var(--muted);padding:4px 2px}
 
@@ -256,8 +245,6 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
 .leaflet-container{background:#1b2026;font-family:var(--f-body)}
 .leaflet-tile-pane{filter:saturate(.95)}
 .tl-canvas{position:absolute;left:0;top:0;pointer-events:none;transition:opacity .12s}
-.tl-canvas.tl-hide{opacity:0}
-.leaflet-pane.tl-overlay-pane{pointer-events:none}
 .leaflet-control-attribution{
   background:rgba(8,12,19,.72)!important;color:#93a3b8!important;
   font-size:10px!important;line-height:1.5;padding:1px 6px!important;border-radius:6px 0 0 0;
@@ -423,18 +410,15 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
 /* ---------- Responsive ---------- */
 @media (max-width:1279px){
   .main{grid-template-columns:340px minmax(0,1fr)}
-  .privacy-pill span{font-size:11.5px}
   .speed-hint{display:none}
 }
 @media (max-width:1023px){
   .only-mobile{display:inline-flex}
   .brand-text span{display:none}
   .topbar{gap:8px;padding:0 10px;height:52px}
-  .privacy-pill{margin-left:0;padding:5px 8px}
-  .privacy-pill span{display:none}
   .main{grid-template-columns:minmax(0,1fr)}
   .sidebar{
-    position:fixed;left:0;top:0;bottom:0;width:min(88vw,360px);z-index:1200;
+    position:fixed;left:0;top:0;bottom:0;width:min(calc(100vw - 24px),360px);z-index:1200;
     transform:translateX(-104%);transition:transform .24s cubic-bezier(.2,.7,.2,1);
     box-shadow:24px 0 60px rgba(0,0,0,.55);
   }
@@ -477,11 +461,7 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
 @media (max-width:480px){
   .brand-text strong{font-size:14px}
   .btn{padding:0 10px}
-  #btnDemo{display:none}
-  .top-actions{gap:6px}
   .btn-label{display:none}
-  .btn-primary{width:38px;padding:0}
-  #btnPng{width:38px;padding:0}
   .speed .step-btn{width:40px;min-width:40px}
   .speed .speed-value{min-width:64px}
   .time-label{font-size:11.5px;max-width:46%;overflow:hidden;text-overflow:ellipsis}
@@ -634,4 +614,66 @@ button.bar-row[aria-pressed="false"] .bar-label{text-decoration:line-through}
   .info-heading strong{font-size:15px}
   .faq-item > summary{font-size:13px}
   .faq-item > p{font-size:12.5px}
+}
+
+/* ---------- v28: 모바일 최적화 — 월별 6열 그리드 · 터치 타깃 40px+ · 겹침 0 ---------- */
+@media (max-width:600px){
+  /* 월별 이동: 12개월을 6열×2행으로 — 값·월 라벨이 칸 안에 들어가고 칸 폭 ≥ 40px */
+  .month-bars{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));align-items:end;gap:10px 2px;height:auto;padding-top:8px}
+  .month-col{height:98px;padding:0 1px;gap:3px}
+  .month-col .m-track{width:100%;max-width:26px}
+  .month-col .m-val{font-size:9.5px}
+  .month-col .m-lab{font-size:10.5px}
+}
+@media (max-width:1023px){
+  /* 터치 타깃 최소 40×40 */
+  .icon-btn{width:42px;height:42px}
+  .btn{height:42px}
+  .btn-sm{height:40px;min-width:40px;padding:0 12px}
+  .btn-ctrl{width:40px;height:40px}
+  .btn-play{width:42px;height:42px}
+  .ctrl-group.view .btn-fit{width:40px;padding:0}
+  .seg-btn{height:40px;padding:0 11px}
+  .playbar select{height:40px}
+  .playbar .zoom-ctl select{height:40px;min-width:44px}
+  .ctrl-group.speed .step-btn{width:42px;min-width:42px;height:40px}
+  .ctrl-group.speed .speed-value{height:40px}
+  #scrubber{height:40px}
+  .map-style button{min-height:40px;min-width:40px;padding:0 10px}
+  .leaflet-bar a,.leaflet-bar a:hover{width:40px!important;height:40px!important;line-height:40px!important}
+  .home-toggle{height:40px;min-width:40px;padding:0 12px}
+  .place-home-btn{display:inline-flex;align-items:center;justify-content:center;min-height:40px;min-width:40px;padding:0 6px}
+  .place-row{min-height:44px}
+  .day-row{min-height:44px}
+  .reel-len-btn{height:40px;min-width:52px}
+  .share-head .icon-btn{width:40px;height:40px}
+  .btn-reel{min-height:40px}
+  .info-summary{min-height:56px}
+  .faq-item > summary{min-height:44px}
+  .reel-done-actions .link-btn{min-height:40px;display:inline-flex;align-items:center;padding:0 4px}
+  .upload-note .un-actions .link-btn{min-height:40px;display:inline-flex;align-items:center;padding:0 2px}
+  /* 인라인 텍스트 링크 버튼: 레이아웃은 그대로 두고 보이지 않는 ::after로 40px 높이 터치 영역 확장 */
+  .link-btn,.sidebar-foot-link{position:relative}
+  .link-btn::after,.sidebar-foot-link::after{content:'';position:absolute;left:0;right:0;top:50%;height:40px;transform:translateY(-50%)}
+  .un-actions .link-btn::after,.reel-done-actions .link-btn::after{content:none}
+}
+@media (max-width:480px){
+  /* 자주 간 곳: 이름·설명이 조금이라도 덜 잘리게 간격·열 폭 조정 */
+  .place-item{gap:2px 4px}
+  .place-row{grid-template-columns:20px minmax(0,1fr) auto;gap:6px;padding:6px 4px}
+  .place-home-btn{font-size:10px;padding:0 5px}
+  .day-row{grid-template-columns:78px minmax(0,1fr) auto;gap:6px}
+}
+@media (max-width:360px){
+  /* 320px 폭에서도 40px 터치 타깃 유지 — 이전 33·34px 축소값 덮어쓰기 */
+  .btn-ctrl{width:40px;height:40px}
+  .btn-play{width:42px;height:42px}
+  .ctrl-group.speed .step-btn{width:40px;min-width:40px;height:40px;font-size:17px}
+  .ctrl-group.speed .speed-value{height:40px;min-width:58px;font-size:13px}
+  .ctrl-group.view .btn-fit{width:40px}
+  .playbar .zoom-ctl select{height:40px;padding:0 18px 0 6px}
+  .seg-btn,.playbar select{height:40px}
+  .ctrl-group.period select{padding:0 17px 0 7px}
+  .ctrl-group.period .seg-btn{padding:0 9px}
+  .hud{padding:6px 9px}
 }

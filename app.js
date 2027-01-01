@@ -23,9 +23,9 @@
     // ③ 항공·배: 비행기와 여객선·배 등 선박 전부 (id는 기존 flight 키를 그대로 확장)
     { id: 'flight', label: '항공·배', color: '#FF7A59', types: ['FLYING', 'IN_FLIGHT', 'FLIGHT', 'IN_FERRY', 'FERRY', 'SAILING', 'BOAT', 'SHIP', 'WATERCRAFT', 'IN_WATER_VEHICLE'] }
   ];
-  var MODE_MAP = {}, TYPE2MODE = {};
-  MODES.forEach(function (m) {
-    MODE_MAP[m.id] = m;
+  var MODE_MAP = {}, TYPE2MODE = {}, MODE_IDX = {};
+  MODES.forEach(function (m, mi) {
+    MODE_MAP[m.id] = m; MODE_IDX[m.id] = mi;
     m.types.forEach(function (t) { TYPE2MODE[t] = m.id; });
   });
   // 미분류(UNKNOWN 등)는 차량·대중교통으로 묶는다 — 목록·범례·통계에는 항상 3종만 표시
@@ -104,9 +104,9 @@
     return h + '시간' + (mm ? ' ' + mm + '분' : '');
   }
   function fmtDateShort(ms) { var d = new Date(ms); return (d.getMonth() + 1) + '월 ' + d.getDate() + '일'; }
+  function fmtDateShortDot(ms) { var d = new Date(ms); return (d.getMonth() + 1) + '.' + d.getDate(); }
   function fmtDateFull(ms) { var d = new Date(ms); return d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 (' + WD[d.getDay()] + ')'; }
   function fmtDateTime(ms) { var d = new Date(ms); return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
-  function fmtFullDateTime(ms) { var d = new Date(ms); return d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 (' + WD[d.getDay()] + ') ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); }
 
   var HEXA = {};
   function hexA(hex, a) {
@@ -250,7 +250,7 @@
       }
     } catch (e) {}
   })();
-  function clusterKey(c) { return c.lat.toFixed(4) + ',' + c.lng.toFixed(4); }
+  function clusterKey(c) { return c._ck || (c._ck = c.lat.toFixed(4) + ',' + c.lng.toFixed(4)); }
   function isHomeCluster(c) { return !!(c && (c.isHome || state.manualHomes[clusterKey(c)])); }
   function isClusterHidden(c) { return !!(state.homeExcluded && isHomeCluster(c)); }
   function visibleClusters() {
@@ -593,7 +593,6 @@
 
   // v12: 집(Home) 판별 — 명시적 semanticType(TYPE_HOME/HOME/INFERRED_HOME) 또는 라벨 '집'/'Home'
   var HOME_SEM = { TYPE_HOME: 1, HOME: 1, INFERRED_HOME: 1 };
-  function isHomeSemType(s) { return !!(s && HOME_SEM[s]); }
   function isHomeLabel(s) {
     if (!s) return false;
     var t = String(s).replace(/\s+/g, ' ').trim().toLowerCase();
@@ -894,7 +893,7 @@
         }
       }
       if (opaque && !this._noPrune) this._pruneTiles();
-      if (fading) this._fadeFrame = requestAnimationFrame(this._updateOpacity.bind(this));
+      if (fading) { if (!this._boundOpacity) this._boundOpacity = this._updateOpacity.bind(this); this._fadeFrame = requestAnimationFrame(this._boundOpacity); }
     },
     _pruneTiles: function () {
       if (!this._map) return;
@@ -911,6 +910,19 @@
         for (k in this._tiles) {
           t = this._tiles[k];
           if (!t.retain && t.loaded && Math.abs(t.coords.z - tz) <= 6) t.retain = true;
+        }
+      }
+      // v28: 유지 타일 상한 — 줌·팬을 오래 반복해도 타일 DOM·메모리가 무한정 쌓이지 않게 한다
+      //  (현재 레벨 타일은 항상 유지, 상한을 넘는 오래된 비활성 타일부터 제거)
+      var maxKeep = this.options.maxKeptTiles || 180;
+      var curN = 0, keepN = 0, excess;
+      for (k in this._tiles) { t = this._tiles[k]; if (t.current) curN++; else if (t.retain) keepN++; }
+      excess = curN + keepN - maxKeep;
+      if (excess > 0) {
+        for (k in this._tiles) {
+          if (excess <= 0) break;
+          t = this._tiles[k];
+          if (t.retain && !t.current) { t.retain = false; excess--; }
         }
       }
       for (k in this._tiles) if (!this._tiles[k].retain) this._removeTile(k);
@@ -1096,27 +1108,58 @@
     return null;
   }
 
-  function traceFull(p2, a, proj) {
-    var pts = a.pts, n = pts.length;
-    var p = proj(pts[0][0], pts[0][1]);
-    p2.moveTo(p.x, p.y);
-    for (var i = 1; i < n; i++) { p = proj(pts[i][0], pts[i][1]); p2.lineTo(p.x, p.y); }
+  // v28: 고속 투영 — 매 프레임 Leaflet latLngToContainerPoint(삼각함수 + L.Point 할당)를 부르지 않고
+  //   활동 좌표의 Web Mercator 정규 좌표([0,1]²)를 한 번만 계산해 캐시(Float64Array)한 뒤, 프레임마다 곱·뺄셈만 한다.
+  //   컨테이너 픽셀 = merc * (256·2^zoom) + 경도 사본 이동(px) - (pixelOrigin - panePos)
+  var dS = 256, dOx = 0, dOy = 0, dShiftPx = 0;
+  function ensureMercPts(a) {
+    if (a._mx) return;
+    var pts = a.pts, n = pts.length, mx = new Float64Array(n), my = new Float64Array(n);
+    for (var i = 0; i < n; i++) { mx[i] = (pts[i][1] + 180) / 360; my[i] = mercY(pts[i][0]); }
+    a._mx = mx; a._my = my;
   }
-  function tracePartial(p2, a, tA, tB, proj) {
-    var pts = a.pts, n = pts.length;
-    var s = pointAtTime(pts, tA), e = pointAtTime(pts, tB);
-    var p = proj(s[0], s[1]);
-    p2.moveTo(p.x, p.y);
+  function traceFull(p2, a) {
+    ensureMercPts(a);
+    var mx = a._mx, my = a._my, n = mx.length, S = dS, ox = dOx + dShiftPx, oy = dOy;
+    p2.moveTo(mx[0] * S - ox, my[0] * S - oy);
+    for (var i = 1; i < n; i++) p2.lineTo(mx[i] * S - ox, my[i] * S - oy);
+  }
+  function tracePartial(p2, a, tA, tB) {
+    ensureMercPts(a);
+    var pts = a.pts, mx = a._mx, my = a._my, n = pts.length, S = dS, ox = dOx + dShiftPx, oy = dOy;
+    var sp = pointAtTime(pts, tA), ep = pointAtTime(pts, tB);
+    p2.moveTo(mercX(sp[1]) * S - ox, mercY(sp[0]) * S - oy);
     for (var i = 0; i < n; i++) {
       var t = pts[i][2];
       if (t <= tA) continue;
       if (t >= tB) break;
-      p = proj(pts[i][0], pts[i][1]);
-      p2.lineTo(p.x, p.y);
+      p2.lineTo(mx[i] * S - ox, my[i] * S - oy);
     }
-    p = proj(e[0], e[1]);
-    p2.lineTo(p.x, p.y);
+    p2.lineTo(mercX(ep[1]) * S - ox, mercY(ep[0]) * S - oy);
   }
+  // 단일 점 투영(재사용 객체 _pt — 호출 사이에 값을 복사해 쓴다)
+  var _pt = { x: 0, y: 0 };
+  function setC(lat, lng) { _pt.x = mercX(lng) * dS - dOx - dShiftPx; _pt.y = mercY(lat) * dS - dOy; return _pt; }
+  // v28: 프레임 상태(뷰 경계·경도 사본)를 모듈 변수로 — drawCanvas 안에서 클로저를 매 프레임 만들지 않는다
+  var fC = 0, fWe = 0, fEa = 0, fWrap = false;
+  function shiftFor(midLng) { return Math.round((fC - midLng) / 360) * 360; }
+  function lngVisible(minL, maxL) {
+    if (fWrap) return true;
+    for (var kk = -1; kk <= 1; kk++) { if (maxL + kk * 360 >= fWe && minL + kk * 360 <= fEa) return true; }
+    return false;
+  }
+  // v28: 라벨 폭 캐시(같은 문자열이면 measureText 생략) · 라벨 큐/사각형 풀(매 프레임 배열 할당 제거)
+  var labelWCache = {};
+  var labelQ = [], labelPool = [], labelQN = 0;
+  var labelRects = new Float64Array(128), labelRectN = 0;
+  var pathBuf = [null, null, null];
+  function labelWidth(ctx, text, strong) {
+    var k = (strong ? 'b|' : 'n|') + text;
+    var w = labelWCache[k];
+    if (w === undefined) { ctx.font = (strong ? '700 ' : '600 ') + '12px ' + FONT; w = labelWCache[k] = ctx.measureText(text).width; }
+    return w;
+  }
+  function cmpLabel(a, b) { return (b.c === state.highlight ? 1e9 : 0) - (a.c === state.highlight ? 1e9 : 0) || a.c.rank - b.c.rank; }
 
   function drawLabel(ctx, text, x, y, strong) {
     ctx.font = (strong ? '700 ' : '600 ') + '12px ' + FONT;
@@ -1298,24 +1341,32 @@
     }
   }
 
+  // v28: HUD 모드·장소 칩 — 표시 값이 그대로면 DOM 쓰기 생략(재생 중 매 프레임 style/textContent 갱신 제거)
+  var hudCurModeKey = '', hudCurPlaceKey = '';
   function updateHudCursor(cur) {
-    if (cur && cur.kind === 'act' && cur.mode && MODE_MAP[cur.mode]) {
-      var md = MODE_MAP[cur.mode];
-      hudMode.hidden = false;
-      hudMode.firstElementChild.style.background = md.color;
-      hudMode.lastElementChild.textContent = md.label;
-    } else if (cur && cur.kind === 'visit') {
-      hudMode.hidden = false;
-      hudMode.firstElementChild.style.background = '#FFD166';
-      hudMode.lastElementChild.textContent = '머무는 중';
-    } else {
-      hudMode.hidden = true;
+    var mk = 'none';
+    if (cur && cur.kind === 'act' && cur.mode && MODE_MAP[cur.mode]) mk = cur.mode;
+    else if (cur && cur.kind === 'visit') mk = 'visit';
+    if (mk !== hudCurModeKey) {
+      hudCurModeKey = mk;
+      if (mk === 'none') {
+        hudMode.hidden = true;
+      } else if (mk === 'visit') {
+        hudMode.hidden = false;
+        hudMode.firstElementChild.style.background = '#FFD166';
+        hudMode.lastElementChild.textContent = '머무는 중';
+      } else {
+        var md = MODE_MAP[mk];
+        hudMode.hidden = false;
+        hudMode.firstElementChild.style.background = md.color;
+        hudMode.lastElementChild.textContent = md.label;
+      }
     }
-    if (cur && cur.kind === 'visit' && cur.cluster) {
-      hudPlace.hidden = false;
-      hudPlace.textContent = cur.cluster.label;
-    } else {
-      hudPlace.hidden = true;
+    var pk = (cur && cur.kind === 'visit' && cur.cluster) ? cur.cluster.label : '';
+    if (pk !== hudCurPlaceKey) {
+      hudCurPlaceKey = pk;
+      if (pk) { hudPlace.hidden = false; hudPlace.textContent = pk; }
+      else hudPlace.hidden = true;
     }
   }
 
@@ -1357,19 +1408,13 @@
     var sw = view.getSouth() - 0.02, ne = view.getNorth() + 0.02, we = view.getWest() - 0.02, ea = view.getEast() + 0.02;
     var wrapWorld = (ea - we) >= 359;
     var zoom = map.getZoom();
-    // 경도가 ±360을 넘어 붙은 좌표(날짜변경선을 넘는 비행 아크 등)는 경로 하나를 통째로
-    // 현재 지도 사본에 맞춰 같은 만큼(±360의 정수배)만 옮겨 그린다 — 점마다 따로 돌리면 아크가 끊긴다.
-    var cLng = map.getCenter().lng;
-    var projShift = 0;
-    var proj = function (lat, lng) { return map.latLngToContainerPoint([lat, lng + projShift]); };
-    function shiftFor(midLng) { return Math.round((cLng - midLng) / 360) * 360; }
-    function lngVisible(minL, maxL) {
-      if (wrapWorld) return true;
-      for (var kk = -1; kk <= 1; kk++) {
-        if (maxL + kk * 360 >= we && minL + kk * 360 <= ea) return true;
-      }
-      return false;
-    }
+    // v28: 고속 투영 상태(프레임마다 곱·뺄셈만). 경도가 ±360을 넘어 붙은 좌표(날짜변경선을 넘는 비행 아크 등)는
+    // 경로 하나를 통째로 현재 지도 사본에 맞춰 같은 만큼(±360의 정수배)만 옮겨 그린다 — 점마다 따로 돌리면 아크가 끊긴다.
+    var S = 256 * Math.pow(2, zoom);
+    var pixelOrigin = map.getPixelOrigin();
+    var cpl = map.containerPointToLayerPoint([0, 0]);
+    dS = S; dOx = pixelOrigin.x + cpl.x; dOy = pixelOrigin.y + cpl.y;
+    fWe = we; fEa = ea; fWrap = wrapWorld; fC = map.getCenter().lng;
 
     state.cursor = computeCursor(T, dom);
     var cur = state.cursor;
@@ -1377,7 +1422,7 @@
     updateTrail(cur);
 
     // ---- 1) 이동 경로: 이동수단별로 Path2D 하나에 모아 한 번씩 stroke ----
-    var paths = {};
+    for (var pb = 0; pb < pathBuf.length; pb++) pathBuf[pb] = null;
     var acts = d.activities, kmNow = 0;
     for (var i = 0; i < acts.length; i++) {
       var a = acts[i];
@@ -1389,30 +1434,32 @@
       var frac = (a.t1 > a.t0) ? Math.max(0, Math.min(1, (tB - a.t0) / (a.t1 - a.t0))) : 1;
       kmNow += a.dist * frac;
       if (a.maxLat < sw || a.minLat > ne || !lngVisible(a.minLng, a.maxLng)) continue;
-      var p2 = paths[a.mode] || (paths[a.mode] = new Path2D());
-      projShift = shiftFor((a.minLng + a.maxLng) / 2);
-      if (tA <= a.t0 && tB >= a.t1) traceFull(p2, a, proj);
-      else tracePartial(p2, a, tA, tB, proj);
+      var mi = MODE_IDX[a.mode]; if (mi === undefined) mi = 1;
+      var p2 = pathBuf[mi] || (pathBuf[mi] = new Path2D());
+      dShiftPx = shiftFor((a.minLng + a.maxLng) / 2) / 360 * S;
+      if (tA <= a.t0 && tB >= a.t1) traceFull(p2, a);
+      else tracePartial(p2, a, tA, tB);
     }
     state.kmNow = kmNow;
 
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    for (var m in paths) {
-      if (!Object.prototype.hasOwnProperty.call(paths, m)) continue;
-      var md = MODE_MAP[m];
+    for (var pi = 0; pi < pathBuf.length; pi++) {
+      var pp = pathBuf[pi];
+      if (!pp) continue;
+      var md = MODES[pi];
       ctx.strokeStyle = md ? md.color : '#94A3B8';
-      ctx.lineWidth = m === 'flight' ? 2.6 : 3;
+      ctx.lineWidth = md && md.id === 'flight' ? 2.6 : 3;
       ctx.globalAlpha = 0.88;
-      ctx.stroke(paths[m]);
+      ctx.stroke(pp);
     }
     ctx.globalAlpha = 1;
 
     if (activeAct && !hidden[activeAct.mode]) {
       var col = (MODE_MAP[activeAct.mode] || MODE_MAP.vehicle).color;
       var ap = new Path2D();
-      projShift = shiftFor((activeAct.minLng + activeAct.maxLng) / 2);
-      tracePartial(ap, activeAct, Math.max(activeAct.t0, dom.t0), Math.min(T, activeAct.t1, dom.t1), proj);
+      dShiftPx = shiftFor((activeAct.minLng + activeAct.maxLng) / 2) / 360 * S;
+      tracePartial(ap, activeAct, Math.max(activeAct.t0, dom.t0), Math.min(T, activeAct.t1, dom.t1));
       ctx.save();
       ctx.strokeStyle = col; ctx.globalAlpha = 0.22; ctx.lineWidth = 10; ctx.stroke(ap);
       ctx.globalAlpha = 0.38; ctx.lineWidth = 5.5; ctx.stroke(ap);
@@ -1422,10 +1469,12 @@
 
     // ---- 2) 방문 클러스터 (100m 묶음) ----
     var clusters = d.clusters;
-    var labelQueue = [];
+    labelQN = 0;
     for (var ci = 0; ci < clusters.length; ci++) {
       var c = clusters[ci];
       if (isClusterHidden(c)) continue; // v12: 집 제외 중이면 집 클러스터 원·핀·라벨 숨김 (경로는 그대로)
+      // v28: 화면 밖 클러스터는 방문 집계 전에 먼저 컬링
+      if (c.lat < sw || c.lat > ne || !lngVisible(c.lng, c.lng)) continue;
       var n = 0, inNow = false;
       for (var vi = 0; vi < c.visits.length; vi++) {
         var v = c.visits[vi];
@@ -1435,9 +1484,8 @@
         if (T >= v.t0 && T <= v.t1) inNow = true;
       }
       if (!n) continue;
-      if (c.lat < sw || c.lat > ne || !lngVisible(c.lng, c.lng)) continue;
-      projShift = shiftFor(c.lng);
-      var pt = proj(c.lat, c.lng);
+      dShiftPx = shiftFor(c.lng) / 360 * S;
+      var pt = setC(c.lat, c.lng);
       var r = 3.2 + Math.min(13, Math.sqrt(n) * 2.3);
       ctx.beginPath(); ctx.arc(pt.x, pt.y, r, 0, TAU);
       ctx.fillStyle = 'rgba(255,196,87,.88)';
@@ -1457,32 +1505,35 @@
       }
       var rk = state.homeExcluded ? c.rankNoHome : c.rank;
       if (c === state.highlight || zoom >= 13 || (zoom >= 10.5 && rk >= 1 && rk <= 10)) {
-        labelQueue.push({ c: c, x: pt.x, y: pt.y, r: r, n: n });
+        var q = labelPool[labelQN] || (labelPool[labelQN] = { c: null, x: 0, y: 0, r: 0, n: 0 });
+        q.c = c; q.x = pt.x; q.y = pt.y; q.r = r; q.n = n;
+        labelQ[labelQN++] = q;
       }
     }
-    // 라벨은 원 위에 겹침을 피해 그림 (강조 > 많이 간 곳 순)
-    if (labelQueue.length) {
-      labelQueue.sort(function (a, b) { return (b.c === state.highlight ? 1e9 : 0) - (a.c === state.highlight ? 1e9 : 0) || a.c.rank - b.c.rank; });
-      var labelRects = [];
-      for (var qi = 0; qi < labelQueue.length; qi++) {
-        var q = labelQueue[qi];
-        var strong = q.c === state.highlight;
-        ctx.font = (strong ? '700 ' : '600 ') + '12px ' + FONT;
-        var tw = ctx.measureText(q.c.label).width;
-        var lx = q.x + q.r + 6, ly = q.y + 1;
-        if (lx + tw > W - 8) lx = q.x - q.r - 6 - tw;
+    // 라벨은 원 위에 겹침을 피해 그림 (강조 > 많이 간 곳 순) — 풀 배열 재사용, 폭은 캐시
+    if (labelQN) {
+      labelQ.length = labelQN;
+      labelQ.sort(cmpLabel);
+      labelRectN = 0;
+      for (var qi = 0; qi < labelQN; qi++) {
+        var q2 = labelQ[qi];
+        var strong = q2.c === state.highlight;
+        var tw = labelWidth(ctx, q2.c.label, strong);
+        var lx = q2.x + q2.r + 6, ly = q2.y + 1;
+        if (lx + tw > W - 8) lx = q2.x - q2.r - 6 - tw;
         if (lx < 4) lx = 4;
-        var rect = [lx - 2, ly - 9, lx + tw + 2, ly + 9];
+        var x1 = lx - 2, y1 = ly - 9, x2 = lx + tw + 2, y2 = ly + 9;
         var hit = false;
         if (!strong) {
-          for (var li = 0; li < labelRects.length; li++) {
-            var lr = labelRects[li];
-            if (!(rect[2] < lr[0] || rect[0] > lr[2] || rect[3] < lr[1] || rect[1] > lr[3])) { hit = true; break; }
+          for (var li = 0; li < labelRectN; li++) {
+            var o4 = li * 4;
+            if (!(x2 < labelRects[o4] || x1 > labelRects[o4 + 2] || y2 < labelRects[o4 + 1] || y1 > labelRects[o4 + 3])) { hit = true; break; }
           }
         }
         if (hit) continue;
-        labelRects.push(rect);
-        drawLabel(ctx, q.c.label, lx, ly, strong);
+        if ((labelRectN + 1) * 4 > labelRects.length) { var nb = new Float64Array(labelRects.length * 2); nb.set(labelRects); labelRects = nb; }
+        labelRects[labelRectN * 4] = x1; labelRects[labelRectN * 4 + 1] = y1; labelRects[labelRectN * 4 + 2] = x2; labelRects[labelRectN * 4 + 3] = y2; labelRectN++;
+        drawLabel(ctx, q2.c.label, lx, ly, strong);
       }
     }
 
@@ -1500,49 +1551,55 @@
         var l0 = tp0.lng;
         while (l0 - tp1.lng > 180) l0 -= 360;
         while (l0 - tp1.lng < -180) l0 += 360;
-        projShift = shiftFor(tp1.lng);
-        var ta = proj(tp0.lat, l0), tb = proj(tp1.lat, tp1.lng);
+        dShiftPx = shiftFor(tp1.lng) / 360 * S;
+        var ta = setC(tp0.lat, l0), tax = ta.x, tay = ta.y;
+        var tb = setC(tp1.lat, tp1.lng), tbx = tb.x, tby = tb.y;
         ctx.strokeStyle = tcol;
         ctx.globalAlpha = 0.12 + 0.5 * age;
         ctx.lineWidth = 2.2 + 6.5 * age;
-        ctx.beginPath(); ctx.moveTo(ta.x, ta.y); ctx.lineTo(tb.x, tb.y); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(tax, tay); ctx.lineTo(tbx, tby); ctx.stroke();
         ctx.strokeStyle = '#ffffff';
         ctx.globalAlpha = 0.15 + 0.65 * age;
         ctx.lineWidth = 0.8 + 1.6 * age;
-        ctx.beginPath(); ctx.moveTo(ta.x, ta.y); ctx.lineTo(tb.x, tb.y); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(tax, tay); ctx.lineTo(tbx, tby); ctx.stroke();
       }
       ctx.restore();
     }
 
     // ---- 3) 현재 위치 커서: 은은한 글로우 + 선명한 흰 테두리 + 파동 ----
     if (cur && cur.lat != null) {
-      projShift = shiftFor(cur.lng);
-      var cp = proj(cur.lat, cur.lng);
+      dShiftPx = shiftFor(cur.lng) / 360 * S;
+      var cp = setC(cur.lat, cur.lng), cpx = cp.x, cpy = cp.y;
       var ccol = cur.mode && MODE_MAP[cur.mode] ? MODE_MAP[cur.mode].color : '#FFD166';
       // 이동수단 색 글로우
-      var cglow = ctx.createRadialGradient(cp.x, cp.y, 0, cp.x, cp.y, 26);
+      var cglow = ctx.createRadialGradient(cpx, cpy, 0, cpx, cpy, 26);
       cglow.addColorStop(0, hexA(ccol, 0.5));
       cglow.addColorStop(0.45, hexA(ccol, 0.2));
       cglow.addColorStop(1, hexA(ccol, 0));
-      ctx.beginPath(); ctx.fillStyle = cglow; ctx.arc(cp.x, cp.y, 26, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.fillStyle = cglow; ctx.arc(cpx, cpy, 26, 0, TAU); ctx.fill();
       if (state.playing) {
         var ph = (performance.now() % 1400) / 1400;
-        ctx.beginPath(); ctx.arc(cp.x, cp.y, 11 + ph * 22, 0, TAU);
+        ctx.beginPath(); ctx.arc(cpx, cpy, 11 + ph * 22, 0, TAU);
         ctx.strokeStyle = hexA(ccol, +(0.8 * (1 - ph)).toFixed(3)); ctx.lineWidth = 3; ctx.stroke();
       }
       // 어두운 받침 → 흰 테두리 → 이동수단 색 심지
-      ctx.beginPath(); ctx.arc(cp.x, cp.y, 12.5, 0, TAU);
+      ctx.beginPath(); ctx.arc(cpx, cpy, 12.5, 0, TAU);
       ctx.fillStyle = 'rgba(6,10,16,.5)'; ctx.fill();
-      ctx.beginPath(); ctx.arc(cp.x, cp.y, 10, 0, TAU);
+      ctx.beginPath(); ctx.arc(cpx, cpy, 10, 0, TAU);
       ctx.fillStyle = '#ffffff'; ctx.fill();
       ctx.lineWidth = 1.6; ctx.strokeStyle = 'rgba(6,10,16,.85)'; ctx.stroke();
-      ctx.beginPath(); ctx.arc(cp.x, cp.y, 5.8, 0, TAU);
+      ctx.beginPath(); ctx.arc(cpx, cpy, 5.8, 0, TAU);
       ctx.fillStyle = ccol; ctx.fill();
     }
 
     updateHudCursor(cur);
     updateLocationHud(cur); // v21: 지도 상단 실시간 현재 위치 지명
-    hudKm.textContent = fmtKm(kmNow);
+    // v28: 누적 km — 값이 바뀔 때만, 재생 중에는 진행바와 같은 박자(≈12Hz)로 DOM 쓰기
+    var kmStr = fmtKm(kmNow);
+    if (kmStr !== uiLast.hudKm) {
+      var nowKm = performance.now();
+      if (!state.playing || nowKm - lastProgPaint < 90) { uiLast.hudKm = kmStr; hudKm.textContent = kmStr; }
+    }
     syncActiveDay();
     var dms = performance.now() - _d0;
     state.lastDrawMs = Math.round(dms * 10) / 10;
@@ -1706,6 +1763,7 @@
   function pausePlayback() {
     stopPlayback();
     snapCameraToCursor();
+    updateTimeUI(true); // v28: 재생 중 스로틀된 진행바·HUD를 멈춘 순간 정확한 값으로 맞춘다
     drawCanvas();
   }
   function togglePlayback() { if (state.playing) pausePlayback(); else startPlayback(); }
@@ -1791,7 +1849,7 @@
     if (state.playPos >= state.totalPlay) { state.playPos = state.totalPlay; ended = true; }
     var ps = applyPlayPos();
     if (prev.i !== ps.i) trailPts.length = 0; // 다음 이동으로 건너뛸 때 빈 시간을 가로지르는 꼬리선을 지운다
-    updateTimeUI();
+    updateTimeUI(ended);
     if (ended) {
       // v17: 완료 즉시 멈추지 않고 3.0초 전체 줌아웃 아웃트로로 마무리
       // v21: 아웃트로 진입 전 마지막 위치를 정중앙에 즉시 동기화하고, 아웃트로는 그 중심에서 줌아웃한다
@@ -1812,11 +1870,6 @@
     }
   }
 
-  function setFollow(on) {
-    // v17: 자동 추적은 항상 켜짐(고정) — 호환용 함수만 남긴다
-    state.follow = true;
-    camTargetZ = null;
-  }
   // v10: 카메라 줌 배수 변경 (0.5× / 1× 기본 / 2× / 4×) — 자동 추적 목표 줌과 현재 뷰에 바로 반영
   function applyZoomMult(mult, opts) {
     opts = opts || {};
@@ -2096,29 +2149,50 @@
     camDriving = false;
   }
 
-  function updateTimeUI() {
+  // v28: UI 갱신 캐시 — 같은 문자열이면 DOM 쓰기 생략, 재생 중 진행바·HUD 진행 텍스트는 ~12Hz로 제한
+  var uiLast = { hudDate: '', hudTime: '', timeLabel: '', scrubVal: -1, scrubP: '', prog: '', hudMove: '', hudKm: '' };
+  var lastProgPaint = 0;
+  var narrowUi = window.innerWidth <= 600;       // hudMoveText 모바일 축약
+  var narrowPlaceUi = window.innerWidth <= 340;  // 자주 간 곳 설명 축약(320px)
+  function updateTimeUI(force) {
     if (!state.data) return;
     var d = new Date(state.t);
     var dayMode = state.period.mode === 'day';
-    hudDate.textContent = d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + WD[d.getDay()] + '요일';
-    hudTime.textContent = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + (dayMode ? ':' + pad2(d.getSeconds()) : '');
-    timeLabel.textContent = d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    var sDate = d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + WD[d.getDay()] + '요일';
+    if (sDate !== uiLast.hudDate) { uiLast.hudDate = sDate; hudDate.textContent = sDate; }
+    var sTime = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + (dayMode ? ':' + pad2(d.getSeconds()) : '');
+    if (sTime !== uiLast.hudTime) { uiLast.hudTime = sTime; hudTime.textContent = sTime; }
+    var sLabel = d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    if (sLabel !== uiLast.timeLabel) { uiLast.timeLabel = sLabel; timeLabel.textContent = sLabel; }
     // v17: 진행 상태는 활성 날짜(이동이 있는 날) 기준 — 스크러버도 dayIdx / playDays.length 균등 분할
     var ps = playState();
     var dayCount = state.playDays ? state.playDays.length : 0;
     var pct = dayCount ? (ps.dayIdx + ps.dayFrac) / dayCount : 0;
     pct = Math.max(0, Math.min(1, pct));
-    if (!scrubActive) scrubber.value = Math.round(pct * 1000);
-    scrubber.style.setProperty('--p', (pct * 100).toFixed(1) + '%');
-    progLabel.textContent = dayCount ? (ps.dayIdx + 1) + ' / ' + dayCount : '0 / 0';
-    if (hudMove) hudMove.textContent = hudMoveText(ps);
+    var now = performance.now();
+    if (force || !state.playing || now - lastProgPaint >= 80) {
+      lastProgPaint = now;
+      var sv = Math.round(pct * 1000);
+      if (!scrubActive && sv !== uiLast.scrubVal) { uiLast.scrubVal = sv; scrubber.value = sv; }
+      var sp = (pct * 100).toFixed(1) + '%';
+      if (sp !== uiLast.scrubP) { uiLast.scrubP = sp; scrubber.style.setProperty('--p', sp); }
+      var sProg = dayCount ? (ps.dayIdx + 1) + ' / ' + dayCount : '0 / 0';
+      if (sProg !== uiLast.prog) { uiLast.prog = sProg; progLabel.textContent = sProg; }
+      if (hudMove) {
+        var sMove = hudMoveText(ps);
+        if (sMove !== uiLast.hudMove) { uiLast.hudMove = sMove; hudMove.textContent = sMove; }
+      }
+    }
   }
   // v17: HUD 진행 표시 — 데스크톱 `일 3 / 207 · 이동 12 / 1,113`, 모바일(≤600px) `3 / 207일 · 이동 12`
+  // v28: toLocaleString을 매 프레임 부르지 않도록 값별 결과를 캐시(이동 수 n·i는 재생 내내 거의 일정)
+  var fmtCommaN = { n: -1, s: '' }, fmtCommaI = { n: -1, s: '' };
+  function fen(n, c) { if (c.n !== n) { c.n = n; c.s = n.toLocaleString('en-US'); } return c.s; }
   function hudMoveText(ps) {
     var dayCount = state.playDays ? state.playDays.length : 0;
     if (!ps || !ps.n || !dayCount) return '이동 0 / 0';
-    if (window.innerWidth <= 600) return (ps.dayIdx + 1) + ' / ' + dayCount + '일 · 이동 ' + (ps.i + 1);
-    return '일 ' + (ps.dayIdx + 1) + ' / ' + dayCount + ' · 이동 ' + (ps.i + 1).toLocaleString('en-US') + ' / ' + ps.n.toLocaleString('en-US');
+    if (narrowUi) return (ps.dayIdx + 1) + ' / ' + dayCount + '일 · 이동 ' + (ps.i + 1);
+    return '일 ' + (ps.dayIdx + 1) + ' / ' + dayCount + ' · 이동 ' + fen(ps.i + 1, fmtCommaI) + ' / ' + fen(ps.n, fmtCommaN);
   }
 
   var scrubActive = false;
@@ -2327,37 +2401,6 @@
     });
   }
 
-  function periodBounds() {
-    var d = state.data, dom = state.domain;
-    var minLat = 90, maxLat = -90, minLng = 180, maxLng = -180, any = false, refLng = null;
-    // 날짜변경선(±180°)을 넘어 이어붙은 비행 아크도 한 참조 경도 기준으로 펼쳐서 범위에 넣는다
-    function shiftLng(lng) {
-      if (refLng === null) { refLng = lng; return lng; }
-      var dl = lng - refLng;
-      while (dl > 180) dl -= 360;
-      while (dl < -180) dl += 360;
-      return refLng + dl;
-    }
-    for (var i = 0; i < d.activities.length; i++) {
-      var a = d.activities[i];
-      if (a.t1 <= dom.t0 || a.t0 >= dom.t1) continue;
-      any = true;
-      if (a.minLat < minLat) minLat = a.minLat; if (a.maxLat > maxLat) maxLat = a.maxLat;
-      var al0 = shiftLng(a.minLng), al1 = shiftLng(a.maxLng);
-      if (al0 < minLng) minLng = al0; if (al1 > maxLng) maxLng = al1;
-      if (al1 < minLng) minLng = al1; if (al0 > maxLng) maxLng = al0;
-    }
-    for (i = 0; i < d.visits.length; i++) {
-      var v = d.visits[i];
-      if (v.t1 <= dom.t0 || v.t0 >= dom.t1) continue;
-      any = true;
-      if (v.lat < minLat) minLat = v.lat; if (v.lat > maxLat) maxLat = v.lat;
-      var vl = shiftLng(v.lng);
-      if (vl < minLng) minLng = vl; if (vl > maxLng) maxLng = vl;
-    }
-    if (!any) return null;
-    return { minLat: minLat, maxLat: maxLat, minLng: minLng, maxLng: maxLng };
-  }
 
   // v17: 실제로 화면에 그려지는 모든 동선(이동별 pts 구간 + 방문 좌표)을 한 화면에 담는 경도 창을 계산한다.
   // 이동 하나는 drawCanvas에서 통째로 shiftFor(midLng)만큼 ±360 옮겨 그리므로, 점별 최소 원호가 아니라
@@ -2678,7 +2721,8 @@
       var nm = document.createElement('span'); nm.className = 'place-name';
       var strong = document.createElement('strong'); strong.textContent = c.label;
       var small = document.createElement('small');
-      small.textContent = '총 ' + fmtDur(c.totalMs) + ' · 최근 ' + fmtDateShort(c.lastT);
+      // v28: 320px 폭에서는 '최근 12월 30일' 대신 '12.30'으로 줄여 잘림 방지
+      small.textContent = narrowPlaceUi ? ('총 ' + fmtDur(c.totalMs) + ' · ' + fmtDateShortDot(c.lastT)) : ('총 ' + fmtDur(c.totalMs) + ' · 최근 ' + fmtDateShort(c.lastT));
       nm.appendChild(strong); nm.appendChild(small);
       var cnt = document.createElement('span'); cnt.className = 'place-count';
       var cb = document.createElement('b'); cb.textContent = c.count; cnt.appendChild(cb); cnt.appendChild(document.createTextNode('회'));
@@ -3109,7 +3153,6 @@
   function mercX(lng) { return (lng + 180) / 360; }
   function mercY(lat) { var s = Math.sin(lat * Math.PI / 180); s = Math.max(-0.99999, Math.min(0.99999, s)); return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI); }
   function smooth01(x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); }
-  function lerpN(a, b, t) { return a + (b - a) * t; }
 
   function fitFontSize(ctx, text, maxW, weight, size, family) {
     var s = size, fam = family || FONT;
@@ -5372,7 +5415,7 @@
     stepDaySec: stepDaySec,
     cancelOutro: function () { if (state.outro) stopPlayback(); },
     pause: pausePlayback,
-    setTime: function (t) { seekToTime(t); snapCameraToCursor(); updateTimeUI(); drawCanvas(); },
+    setTime: function (t) { seekToTime(t); snapCameraToCursor(); updateTimeUI(true); drawCanvas(); },
     resolveLocationLabel: function (lat, lng, move, cluster) { return resolveLocationLabel(lat, lng, move || null, cluster || null); },
     placeNameAt: placeNameAt,
     placeInfo: function () { return { kr: PLACES_KR.length, world: PLACES_WORLD.length, total: PLACES_KR.length + PLACES_WORLD.length }; },
@@ -5508,7 +5551,14 @@
     updateCacheUi();
     restoreCache(); // v16: 저장된 기록이 있으면 바로 복원, 없으면 가상 데모 로드
     // v17: 화면 폭이 바뀌면 HUD 진행 표시(데스크톱/모바일 축약)를 다시 계산
-    window.addEventListener('resize', function () { if (state.data) updateTimeUI(); });
+    window.addEventListener('resize', function () {
+      var nu = window.innerWidth <= 600, np = window.innerWidth <= 340;
+      var changed = (nu !== narrowUi) || (np !== narrowPlaceUi);
+      narrowUi = nu; narrowPlaceUi = np;
+      if (!state.data) return;
+      if (changed) { uiLast.hudMove = ''; renderTopPlaces(); }
+      updateTimeUI(true);
+    });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

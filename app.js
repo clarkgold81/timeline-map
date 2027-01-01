@@ -1767,6 +1767,25 @@
     drawCanvas();
   }
   function togglePlayback() { if (state.playing) pausePlayback(); else startPlayback(); }
+  // ---- v29: 다른 앱으로 이동·백그라운드 전환 시 본편 재생 자동 일시정지 ----
+  //  visibilitychange(hidden)·pagehide·freeze에서 재생 중(본편·아웃트로)이면 그 자리에서 멈춘다.
+  //  state.playPos·state.t·카메라 위치는 그대로 두고 rAF tick만 끊는다(cancelAnimationFrame).
+  //  돌아왔을 때(visible·resume)는 아무것도 하지 않는다 — 자동 재시작 없이 사용자가 ▶를 눌러야 이어진다.
+  //  릴스 녹화 중이어도 이 함수는 본편 재생만 멈추며, 릴스 폐기·복귀 재시작은 v25 onReelVisibilityChange가 따로 처리한다.
+  var bgPauseCount = 0;
+  function pausePlaybackForBackground() {
+    if (!state.playing) return false;
+    stopPlayback();
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    updateTimeUI(true); // 재생 중 스로틀됐던 진행바·HUD를 멈춘 시점 값으로 맞춘다
+    bgPauseCount++;
+    return true;
+  }
+  function onMainPlaybackVisibilityChange() {
+    if (reelIsHidden()) pausePlaybackForBackground();
+  }
+  function onMainPlaybackPageHide() { pausePlaybackForBackground(); }
+  function onMainPlaybackFreeze() { pausePlaybackForBackground(); }
   // ---- v17: 엔딩 아웃트로 — 마지막 이동이 끝나면 3.0초 동안 현재 뷰 → 선택 기간 전체 동선이 한 화면에 들어오는 fit 뷰로 줌아웃 ----
   var OUTRO_MS = 3000;
   function easeInOutCubic(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
@@ -5351,7 +5370,7 @@
       playDayCount: state.playDays ? state.playDays.length : 0,
       outro: !!state.outro, outroProgress: state.outro ? Math.max(0, Math.min(1, (performance.now() - state.outro.t0) / state.outro.dur)) : 0,
       longMoveCount: state.moves ? state.moves.filter(function (mm) { return mm.long; }).length : 0,
-      playPos: Math.round(state.playPos), totalPlay: Math.round(state.totalPlay),
+      playPos: Math.round(state.playPos), totalPlay: Math.round(state.totalPlay), bgPauseCount: bgPauseCount,
       zoomMult: zoomMult, zoomOut: ZOOM_OUT, zoomOff: zoomOff,
       totalKm: d.totalKm, actCount: d.activities ? d.activities.length : 0, visitCount: d.visits ? d.visits.length : 0,
       clusterCount: d.clusters ? d.clusters.length : 0, dayCount: d.days ? d.days.length : 0, monthCount: d.months ? d.months.length : 0,
@@ -5548,6 +5567,10 @@
       if (reel.status === 'recording' && reel.attempt && !reel.attempt.closed && !reel.attempt.stopRequested) abortReelAttempt(reel.attempt, 'hidden', 0);
     });
     document.addEventListener('resume', function () { if (!reelIsHidden()) resumeReelAfterHidden(); });
+    // v29: 본편 재생 백그라운드 자동 일시정지 — 위 v25 릴스 처리와 별개 리스너로 분리
+    document.addEventListener('visibilitychange', onMainPlaybackVisibilityChange);
+    window.addEventListener('pagehide', onMainPlaybackPageHide);
+    document.addEventListener('freeze', onMainPlaybackFreeze);
     updateCacheUi();
     restoreCache(); // v16: 저장된 기록이 있으면 바로 복원, 없으면 가상 데모 로드
     // v17: 화면 폭이 바뀌면 HUD 진행 표시(데스크톱/모바일 축약)를 다시 계산

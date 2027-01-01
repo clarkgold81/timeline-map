@@ -48,6 +48,15 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 
 ---
 
+## v29 백그라운드 자동 일시정지 (2027-01-01)
+
+- **다른 앱으로 이동하거나 백그라운드로 가면 재생이 그 자리에서 멈춘다**: `document`의 `visibilitychange`(`document.hidden === true`) · `freeze`, `window`의 `pagehide`를 새 리스너(`onMainPlaybackVisibilityChange` · `onMainPlaybackPageHide` · `onMainPlaybackFreeze`)로 받아, 본편 재생 중(`state.playing`, 엔딩 아웃트로 포함)이면 `pausePlaybackForBackground()`가 즉시 `stopPlayback()`하고 예약된 `requestAnimationFrame` tick을 `cancelAnimationFrame`으로 끊는다. 재생 위치(`state.playPos`)·현재 시각(`state.t`)·카메라 위치는 그대로 두고, 진행바·HUD·재생 버튼(`aria-label="재생"`)만 멈춘 상태로 맞춘다.
+- **돌아왔을 때 자동으로 다시 재생하지 않는다**: `visible`·`resume`에서 본편은 아무 일도 하지 않고, 사용자가 `▶`를 눌렀을 때만 멈춘 위치에서 이어진다(끝/아웃트로에서 멈춘 경우 기존 규칙대로 처음부터).
+- **릴스 녹화와 분리**: v25의 릴스 화면 가림 처리(`onReelVisibilityChange` → 시도 폐기 → 복귀 시 처음부터 재녹화)는 그대로 두고, 본편 일시정지는 별도 리스너로만 동작해 릴스 상태(`reel`)를 건드리지 않는다. `__tl.snapshot().bgPauseCount`로 자동 일시정지 횟수를 확인할 수 있다.
+- 캐시 버스팅 `styles.css?v=29` · `app.js?v=29` · `version.json` `{ "version": 29 }`.
+
+---
+
 ## v28 모바일 검수 · 겹침 수정 · 성능 (2027-01-01)
 
 - **이동수단 막대 겹침 수정(최우선)**: `차량·대중교통`처럼 긴 라벨이 고정 64px 그리드 열을 넘쳐 보라색 막대 위에 겹치던 문제를 **2단 그리드**로 바꿔 없앴다 — 윗줄 `라벨 + 수치`(`minmax(0,1fr) auto`), 아랫줄 `전체 폭 막대`(`grid-template-areas:"label val" "track track"`). 어떤 폭(320px~)·어떤 라벨 길이에서도 겹침 0. 라벨에는 말줄임(`text-overflow:ellipsis`) 안전장치.
@@ -179,7 +188,7 @@ Framework Preset: **Other**, Build Command 없음, Output Directory `.`
 - 타일을 바꾸려면 `app.js`의 `TILE_DEFS` 객체만 수정하면 됩니다. 실패 시 폴백 순서: `dark → osm → street`.
 - Esri 타일은 최대 네이티브 줌 16이라 그 이상은 확대(업스케일)해서 보여줍니다(`maxNativeZoom: 16`).
 - **깜박임(까맣게 빔) 방지**: Leaflet `Map._resetView`는 `setView(animate:false)`마다 `viewprereset`을 쏘고 GridLayer는 그때마다 `_invalidateAll()`로 모든 타일을 지웁니다. 이 앱은 카메라가 매 프레임 `setView`를 부르므로, `KeepTileLayer`(`L.TileLayer` 확장)로 (1) 전체 무효화·로딩 취소를 막고 (2) 새 레벨 타일이 다 오기 전까지 이전 레벨 타일을 로드 즉시 불투명하게 밑에 유지하며 (3) 빠른 확대·축소 중 타일 레벨 전환을 200ms 스로틀(±2단계 안)합니다. 그 밑에 항상 깔린 저줌 베이스(z4 고정, `maxNativeZoom: 4`)와 배경색 `#1b2026`(Esri 바다톤)이 있어 어떤 순간에도 화면이 비지 않습니다.
-- 캐시 버스팅: `index.html`의 `styles.css?v=28`, `app.js?v=28` · `version.json` + `window.__APP_VERSION` + `?v=N` 함께 증가.
+- 캐시 버스팅: `index.html`의 `styles.css?v=29`, `app.js?v=29` · `version.json` + `window.__APP_VERSION` + `?v=N` 함께 증가.
 
 ---
 

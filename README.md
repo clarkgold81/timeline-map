@@ -33,8 +33,9 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 | 통계 | 총 이동 거리 · 기간 · 기록 일수 · 활동 · 방문 · 방문지, 이동수단별 막대, 월별 막대, 자주 간 곳 Top 10, 일자별 타임라인 |
 | 공유 이미지 카드 (v22 → v25) | **플레이 완료(엔딩 3.0초 전체 줌아웃 아웃트로 종료) 직후 `#shareCard` 바텀시트가 자동으로 슬라이드 업** — 카드 안에서 이미지 `공유하기`/`저장`/`다시 보기`, 그리고 **`🎬 15초 릴스`** 생성. (v25: 상단 헤더의 `이미지 공유`·`PNG 저장` 버튼은 제거 — 공유 카드는 아웃트로 완료로 열린다) |
 | 공유 이미지 카드 (v22) | **플레이 완료(엔딩 3.0초 전체 줌아웃 아웃트로 종료) 직후 `#shareCard` 바텀시트가 슬라이드 업**되고, 헤더의 **`이미지 공유`** 버튼으로 언제든 다시 열 수 있다. **`1080×1920`(9:16 인스타 스토리·카톡·X 최적화) PNG를 100% 브라우저 안에서 오프스크린 `<canvas>`로 생성**(외부 업로드 0건). 디자인: 다크 에디토리얼 — 상단 `2026 나의 이동 기록` 타이틀 + 기간(`YYYY.MM.DD — YYYY.MM.DD`), 중앙 전체 동선 미니뷰(카메라 줌아웃과 같은 전체 범위, 이동수단별 네온 경로 + 출발/도착 마커 + 주요 방문지 라벨), 하단 3개 통계 카드(**총 이동 거리 · 기록일 · 이동 횟수**), **`집 제외` 반영 주요 방문 지명 Top 3**(내장 지명 테이블, 같은 지명은 방문 횟수 합산 — 집 제외 ON이면 `집` 노출 0), 작은 `timeline-map` 워터마크. 배경 타일은 `crossOrigin='anonymous'` Esri Dark Gray 타일을 시도하고, 로드 실패·`getImageData` tainted 감지 시 **다크 벡터 격자 배경 + 경로 + 지명 폴백**으로 `toBlob()` 100% 성공을 보장한다. 버튼: **`공유하기`**(`navigator.canShare({files})` 지원 시 Web Share API 시트, 미지원 시 PNG 다운로드 + 토스트) · **`저장`**(`timeline-recap.png`) · **`다시 보기`**(모달 닫고 처음부터 재생) · 닫기(×/배경/Esc) |
-| 15초 요약 릴스 (v22 → v23 → v24 → **v25 720p**) | 공유 카드 안 **`🎬 15초 릴스`** → `MediaRecorder` + 오프스크린 **`720×1280`**(릴스/스토리 표준, 1080×1920 대비 픽셀 2.25배 감소) `<canvas>` · **24fps** · **2.5Mbps** · **`captureStream(0)` + `frame.requestFrame()` 수동 프레임 공급**(초당 24장 이상 인코더에 밀어 넣지 않음, 미지원 시 `captureStream(24)` 폴백). 코덱 순서는 WebM VP9 → VP8 → WebM → MP4(avc1) → MP4 유지(실측으로 720p24·2.5Mbps에서 VP9이 4×/6× 스로틀·실데이터 모두 15초 완주 확인). **15.8초 벽시계 조기 종료 제거** → 애니메이션이 15.0초 엔드카드까지 그린 뒤 마지막 프레임을 `requestFrame()`하고 **450ms 드레인 대기 후 `requestData()` → `stop()`**, 45초 비상 타이머는 최후 수단. **화면 가림/2.5초 이상 프레임 정지**는 그 시도를 버리고 돌아왔을 때 새 스트림으로 **처음부터 다시 녹화**(v24 pause/resume은 안드로이드에서 중간에 잘려 교체). Duration은 EBML을 훑어 잰 실측 마지막 프레임 시각으로만 기록, 0.8초 이상 짧으면 자동 1회 재시도 후에는 배지에 `⚠ 6.2초`처럼 정직하게 표시 + **`이유: <stopReason> · 벽시계 X초 · 그린 프레임 N장 · 코덱 · 캡처방식`** 진단 배너. 구성: 0~11초 동선 재생(봄 카메라도 같은 임계 감쇠 스프링) → 11~13초 줌아웃 → 13~15초 요약 엔드카드 페이드인 |
+| 요약 릴스 15초/30초 (v22 → v23 → v24 → v25 720p → **v26 길이 선택**) | 공유 카드 안 **`🎬 15초 릴스`** → `MediaRecorder` + 오프스크린 **`720×1280`**(릴스/스토리 표준, 1080×1920 대비 픽셀 2.25배 감소) `<canvas>` · **24fps** · **2.5Mbps** · **`captureStream(0)` + `frame.requestFrame()` 수동 프레임 공급**(초당 24장 이상 인코더에 밀어 넣지 않음, 미지원 시 `captureStream(24)` 폴백). 코덱 순서는 WebM VP9 → VP8 → WebM → MP4(avc1) → MP4 유지(실측으로 720p24·2.5Mbps에서 VP9이 4×/6× 스로틀·실데이터 모두 15초 완주 확인). **15.8초 벽시계 조기 종료 제거** → 애니메이션이 15.0초 엔드카드까지 그린 뒤 마지막 프레임을 `requestFrame()`하고 **450ms 드레인 대기 후 `requestData()` → `stop()`**, 45초 비상 타이머는 최후 수단. **화면 가림/2.5초 이상 프레임 정지**는 그 시도를 버리고 돌아왔을 때 새 스트림으로 **처음부터 다시 녹화**(v24 pause/resume은 안드로이드에서 중간에 잘려 교체). Duration은 EBML을 훑어 잰 실측 마지막 프레임 시각으로만 기록, 0.8초 이상 짧으면 자동 1회 재시도 후에는 배지에 `⚠ 6.2초`처럼 정직하게 표시 + **`이유: <stopReason> · 벽시계 X초 · 그린 프레임 N장 · 코덱 · 캡처방식`** 진단 배너. 구성(15초): 0~11초 동선 재생(봄 카메라도 같은 임계 감쇠 스프링) → 11~13초 줌아웃 → 13~15초 요약 엔드카드 페이드인. **v26: 공유 카드의 `릴스 길이 [ 15초 | 30초 ]` 세그먼트로 길이 선택** — 15초(재생 11 + 줌아웃 2 + 엔드카드 2) / 30초(재생 24 + 줌아웃 3 + 엔드카드 3 = 30.0초), 선택값은 `localStorage`(`timeline-map.reel.len.v26`)에 기억, 버튼 라벨 `🎬 15초 릴스`/`🎬 30초 릴스` 즉시 변경, 저장 파일명 `timeline-recap-15s.webm`/`timeline-recap-30s.webm`, 비상 타이머 `길이×3`(45초/90초), 끊김 판정 `길이−0.8초`(14.2초/29.2초) |
 
+| 안내 섹션 (v26) | 지도·재생 화면 아래(스크롤해야 보이는 영역)에 다크 테마 아코디언 카드 3개 — **① 사용 방법**(안드로이드/아이폰 타임라인 내보내기 → 파일 불러오기 → 연도>월>일 기간 보기 → 15초/30초 릴스 저장) · **② 자주 묻는 질문 6개**(서버 전송 여부 · 파일 크기/속도 · 아이폰 `location-history.json` · 저장 기록 삭제 · 릴스 끊김 · 지원 브라우저) · **③ 개인정보 처리방침**(브라우저 메모리·IndexedDB에서만 처리, 지도 타일 Esri/OSM, 브라우저 저장, 쿠키·광고 미사용·추후 도입 시 갱신, GitHub Issues 문의). 접혀 있어도 내용은 HTML에 그대로 들어 있음. 사이드바 하단 링크(`#guide`)로 바로 이동, `320/390/1280px` 가로 넘침 0 |
 | 반응형 | 320px ~ 1440px. 모바일에서는 분석 패널이 드로어로 열림, 가로 넘침 없음 |
 | 지도 스타일 | 우상단 `다크 / 기본` 토글. 타일 실패 시 자동 폴백(다크 → OSM 기본 → Esri Street) + 안내. 확대·축소 중 빈 화면이 없도록 **깜박임 방지 타일 레이어**(전체 무효화·로딩 취소 금지, 새 레벨이 채워질 때까지 이전 레벨 타일을 스케일해 유지, 레벨 전환 스로틀, `keepBuffer` 6) + **항상 깔린 저줌 베이스**(Esri Dark Gray, 줌 4 타일을 확대해 표시) |
 
@@ -42,8 +43,19 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 
 - **파일은 브라우저 안에서만** `File.text()` → 메모리 파싱 → Canvas/Leaflet 렌더로 처리됩니다. 업로드·분석·광고 스크립트 없음, 외부 폰트 없음.
 - 네트워크 요청은 **지도 타일뿐**(Esri · OpenStreetMap). 좌표가 어떤 서버로도 전송되지 않으며, 역지오코딩도 하지 않습니다. (v21 지도 상단 위치 지명도 브라우저에 내장된 201곳 지명 테이블과의 로컬 거리 계산만 사용합니다 — 외부 API 요청 0건. v22 공유 이미지 카드·15초 릴스도 100% 브라우저 안에서 생성되며, 이미지/영상은 어디로도 자동 전송되지 않고 사용자가 `공유하기`를 누를 때만 OS 공유 시트로 넘깁니다.)
-- **파일은 내 기기 브라우저(IndexedDB)에만 저장되며 서버로 전송되지 않습니다.** (v16) 파싱된 타임라인 데이터셋은 브라우저의 `IndexedDB` 데이터베이스 `timeline-map-cache-v1`의 `timeline` 저장소에만 저장됩니다(사진 기능은 v25에서 제거). `photos` 저장소에만 남고, 업로드 카드의 `데모로 되돌리기 (캐시 삭제)` 또는 배너의 `저장 삭제`로 언제든 지울 수 있습니다. localStorage에는 **설정값만**(카메라 줌 배수 `timeline-map.zoom.mult.v10`, 집 제외 토글 `timeline-map.home.exclude.v12`, 수동 집 지정 좌표 키 `timeline-map.home.manual.v12`, 하루당 초 `timeline-map.day.sec.v17`) 저장합니다.
+- **파일은 내 기기 브라우저(IndexedDB)에만 저장되며 서버로 전송되지 않습니다.** (v16) 파싱된 타임라인 데이터셋은 브라우저의 `IndexedDB` 데이터베이스 `timeline-map-cache-v1`의 `timeline` 저장소에만 저장됩니다(사진 기능은 v25에서 제거). `photos` 저장소에만 남고, 업로드 카드의 `데모로 되돌리기 (캐시 삭제)` 또는 배너의 `저장 삭제`로 언제든 지울 수 있습니다. localStorage에는 **설정값만**(카메라 줌 배수 `timeline-map.zoom.mult.v10`, 집 제외 토글 `timeline-map.home.exclude.v12`, 수동 집 지정 좌표 키 `timeline-map.home.manual.v12`, 하루당 초 `timeline-map.day.sec.v17`, 릴스 길이 `timeline-map.reel.len.v26`) 저장합니다.
 - 기본 화면의 데모 데이터는 **창작한 가상의 샘플**이며 실제 사용자 데이터와 무관합니다.
+
+---
+
+## v26 릴스 길이 선택 + 안내 섹션 (2027-01-01)
+
+- **릴스 길이 `15초 | 30초` 선택**: 공유 카드 `.share-reel` 안에 `릴스 길이` 세그먼트(`[data-reel-len]`) 추가 — 기본 15초, `localStorage` 키 `timeline-map.reel.len.v26`에 기억. 녹화 중에는 잠금(비활성). 선택 즉시 버튼 라벨·안내 문구가 `🎬 15초 릴스`/`🎬 30초 릴스`로 바뀐다.
+- **단계 타임라인(`REEL_TIMINGS`)**: 15초 = 재생 `11초` + 아웃트로 줌아웃 `2초` + 엔드카드 `2초`(페이드 1.0초) / 30초 = 재생 `24초` + 줌아웃 `3초` + 엔드카드 `3초`(페이드 1.5초). 각 녹화 시도(`att.timing`)에 길이를 고정한다.
+- **연동 상수**: 비상 타이머 `REEL_SAFETY_FACTOR=3` → 45초/90초, 끊김 판정 `totalMs − REEL_TRUNC_MS(800)` → 14.2초/29.2초, 진행률·종료 조건은 `tMs >= att.timing.totalMs`.
+- **파일명·공유 제목**: `timeline-recap-15s.webm`(mp4 폴백 시 `.mp4`) / `timeline-recap-30s.webm`, 공유 제목 `… · 15초 릴스`/`… · 30초 릴스`. 길이를 바꿔도 이미 만든 영상의 파일명·배지·저장 링크는 그 영상의 실제 길이(`doneLen`)를 유지하고, 안내 배너로 알린다.
+- **안내 섹션**: `#guide` — 사용 방법 · 자주 묻는 질문(6) · 개인정보 처리방침을 `<details>` 아코디언 카드 3개로 페이지 아래에 추가(사용 방법은 기본 열림, FAQ 안의 질문은 중첩 `<details>`). `body` 세로 스크롤 허용(`html{height:100%}`, `body{min-height:100%;overflow-x:hidden}`), `#app`은 `100dvh` 그대로라 첫 화면(지도·재생바)은 변하지 않는다. 사이드바 하단 `#linkGuide` 링크로 바로 이동(모바일 드로어는 닫힘).
+- 캐시 버스팅 `styles.css?v=26` · `app.js?v=26`.
 
 ---
 
@@ -141,7 +153,7 @@ Framework Preset: **Other**, Build Command 없음, Output Directory `.`
 - 타일을 바꾸려면 `app.js`의 `TILE_DEFS` 객체만 수정하면 됩니다. 실패 시 폴백 순서: `dark → osm → street`.
 - Esri 타일은 최대 네이티브 줌 16이라 그 이상은 확대(업스케일)해서 보여줍니다(`maxNativeZoom: 16`).
 - **깜박임(까맣게 빔) 방지**: Leaflet `Map._resetView`는 `setView(animate:false)`마다 `viewprereset`을 쏘고 GridLayer는 그때마다 `_invalidateAll()`로 모든 타일을 지웁니다. 이 앱은 카메라가 매 프레임 `setView`를 부르므로, `KeepTileLayer`(`L.TileLayer` 확장)로 (1) 전체 무효화·로딩 취소를 막고 (2) 새 레벨 타일이 다 오기 전까지 이전 레벨 타일을 로드 즉시 불투명하게 밑에 유지하며 (3) 빠른 확대·축소 중 타일 레벨 전환을 200ms 스로틀(±2단계 안)합니다. 그 밑에 항상 깔린 저줌 베이스(z4 고정, `maxNativeZoom: 4`)와 배경색 `#1b2026`(Esri 바다톤)이 있어 어떤 순간에도 화면이 비지 않습니다.
-- 캐시 버스팅: `index.html`의 `styles.css?v=25`, `app.js?v=25` (v25에서 exif.js 제거).
+- 캐시 버스팅: `index.html`의 `styles.css?v=26`, `app.js?v=26`.
 
 ---
 
@@ -175,7 +187,7 @@ Framework Preset: **Other**, Build Command 없음, Output Directory `.`
 - **PWA/오프라인**: `manifest.webmanifest` + Service Worker로 앱 셸과 최근 타일 캐시.
 - **다국어**: UI 문자열을 `I18N` 객체로 모아 `navigator.language`로 선택.
 - **다른 내보내기 형식**: 구형 Google Takeout `Records.json`(위치 기록 배열) 어댑터를 `parseTimelineText` 앞단에 추가.
-- **테스트 훅**: 콘솔에서 `__tl.snapshot()`(v25: `period.year`, `years`, `panEase.type='critically-damped-spring'` 등), `__tl.setPeriod({mode:'day', day:'2026-07-10'})`, `__tl.setTime(ms)`, `__tl.play()`, `__tl.pause()`, `__tl.loadText(json)` 등으로 상태를 확인·조작할 수 있습니다. v22: `__tl.share.open()`, `__tl.share.model()`, `__tl.share.buildImage()`, `__tl.share.taintCheck()`, `__tl.reel.start()`, `__tl.reel.info()`, `__tl.reel.videoInfo()` (검증용). v23: `__tl.reel.info()`에 `mimeList` · `attempts` · `stage` · `saveHref` · `saveDownload` 추가, `__tl.reel.mimeList()`, `__tl.reel.save()` v24: `__tl.reel.info()`에 `actualMs` · `truncated` · `pauseCount` · `truncRetries` 추가, `__tl.reel.stopNow()`, `__tl.reel.webmMs(u8)`
+- **테스트 훅**: 콘솔에서 `__tl.snapshot()`(v25: `period.year`, `years`, `panEase.type='critically-damped-spring'` 등), `__tl.setPeriod({mode:'day', day:'2026-07-10'})`, `__tl.setTime(ms)`, `__tl.play()`, `__tl.pause()`, `__tl.loadText(json)` 등으로 상태를 확인·조작할 수 있습니다. v22: `__tl.share.open()`, `__tl.share.model()`, `__tl.share.buildImage()`, `__tl.share.taintCheck()`, `__tl.reel.start()`, `__tl.reel.info()`, `__tl.reel.videoInfo()` (검증용). v23: `__tl.reel.info()`에 `mimeList` · `attempts` · `stage` · `saveHref` · `saveDownload` 추가, `__tl.reel.mimeList()`, `__tl.reel.save()` v24: `__tl.reel.info()`에 `actualMs` · `truncated` · `pauseCount` · `truncRetries` 추가, `__tl.reel.stopNow()`, `__tl.reel.webmMs(u8)` v26: `__tl.reel.setLen(15|30)`, `__tl.reel.lenInfo()`, `__tl.reel.info()`에 `len` · `runLen` · `doneLen` · `totalMs` · `playMs` · `zoomMs` · `safetyMs` · `truncMs` · `lenKey` · `lenSaved` · `btnText` · `seg` 추가
 
 ---
 
@@ -188,4 +200,4 @@ Framework Preset: **Other**, Build Command 없음, Output Directory `.`
 
 - 지도 타일은 인터넷이 필요합니다. 오프라인에서는 경로 오버레이만 표시됩니다.
 - v22 공유 이미지 카드는 타일을 못 불러오거나 캔버스가 오염(tainted)되면 자동으로 다크 벡터 격자 배경으로 폴백합니다(경로·지명·통계는 그대로).
-- v22 15초 릴스는 `MediaRecorder` + `canvas.captureStream`이 필요하며(최신 Chrome·Edge·Firefox·Safari, HTTPS) 실제로 15초 동안 실시간으로 녹화합니다. 미지원 브라우저에서는 `🎬 15초 릴스` 버튼이 비활성되고 안내 문구가 표시되며, 공유 이미지 카드는 그대로 동작합니다. v23부터 결과 파일은 먼저 **WebM(VP9/VP8)**으로 만들어지고, WebM을 지원하지 않는 브라우저(iOS Safari 등)나 WebM 녹화가 실패한 경우에만 **MP4(H.264)**로 자동 전환됩니다. 실패(코덱 오류·빈 파일·stop 무응답) 시 공유 카드 안 빨간 배너에 사유가 표시됩니다. v24: 녹화 중 다른 앱으로 전환하거나 화면이 꺼지면 녹화가 일시정지됐다가 돌아왔을 때 이어집니다. 다만 페이지가 브라우저에 의해 완전히 종료·새로고침되면 그때까지의 녹화는 사라지므로, 15초 동안은 탭을 닫지 마세요. 실제 길이는 저장 파일의 Duration 헤더에 실측값으로만 기록됩니다.
+- 요약 릴스(v22~v26)는 `MediaRecorder` + `canvas.captureStream`이 필요하며(최신 Chrome·Edge·Firefox·Safari, HTTPS) 선택한 길이만큼(15초 또는 30초) 실제로 실시간 녹화합니다. 미지원 브라우저에서는 `🎬 15초 릴스`/`🎬 30초 릴스` 버튼이 비활성되고 안내 문구가 표시되며, 공유 이미지 카드는 그대로 동작합니다. v23부터 결과 파일은 먼저 **WebM(VP9/VP8)**으로 만들어지고, WebM을 지원하지 않는 브라우저(iOS Safari 등)나 WebM 녹화가 실패한 경우에만 **MP4(H.264)**로 자동 전환됩니다. 실패(코덱 오류·빈 파일·stop 무응답) 시 공유 카드 안 빨간 배너에 사유가 표시됩니다. v24까지는 녹화 중 다른 앱으로 전환하면 일시정지→이어녹화였으나, v25부터 그 시도를 버리고 처음부터 다시 녹화합니다. 다만 페이지가 브라우저에 의해 완전히 종료·새로고침되면 그때까지의 녹화는 사라지므로, 15초 동안은 탭을 닫지 마세요. 실제 길이는 저장 파일의 Duration 헤더에 실측값으로만 기록됩니다. v26: 30초 릴스는 30초 동안 화면을 켜 둔 채 기다려야 하며(화면이 가려지면 그 시도는 버리고 돌아왔을 때 처음부터 다시 녹화), 저장 파일 크기는 약 6~7MB(2.5Mbps)입니다.

@@ -273,6 +273,8 @@
   var shareCardEl, shareImgEl, shareVideoEl, shareLoadingEl, shareStatusEl;
   var btnShareImg, btnShareClose, btnShareNative, btnShareSave, btnShareReplay;
   var btnReel, btnReelCancel, reelProgressEl, reelBarFillEl, reelTextEl, reelDoneEl, reelSizeEl, btnReelShare, btnReelSave, btnReelBackImg, reelNoteEl, reelNoticeEl;
+  // v26: 릴스 길이 세그먼트(15초 | 30초)
+  var reelLenBtns = [];
 
   // ---------- map globals ----------
   var map = null, canvas = null, cctx = null, canvasW = 0, canvasH = 0, canvasDpr = 0;
@@ -3033,7 +3035,23 @@
   //    수동 프레임 공급(초당 24장 이상 인코더에 밀어 넣지 않음)으로 바꿔 실시간 인코딩 여유를 크게 늘렸다.
   var REEL_W = 720, REEL_H = 1280;
   var REEL_SCALE = REEL_W / SHARE_W; // 1080×1920 논리 좌표 → 720×1280 실제 릴스 캔버스 배율
-  var REEL_MS = 15000, REEL_PLAY_MS = 11000, REEL_ZOOM_MS = 13000, REEL_FPS = 24;
+  var REEL_FPS = 24;
+  // v26: 릴스 길이 선택(15초 | 30초) — 선택한 총 길이에 맞춰 단계 시간을 배분한다.
+  //  15초: 지도 재생 11초 + 아웃트로 줌아웃 2초 + 엔드카드 2초 = 15.0초 (기존 v25 그대로)
+  //  30초: 지도 재생 24초 + 아웃트로 줌아웃 3초 + 엔드카드 3초 = 30.0초
+  //  (엔드카드 페이드인은 엔드카드 시간의 절반 — 15초 1.0초 / 30초 1.5초, 나머지는 완성 카드 유지)
+  var REEL_LEN_KEY = 'timeline-map.reel.len.v26';
+  var REEL_TIMINGS = {
+    15: { len: 15, totalMs: 15000, playMs: 11000, zoomMs: 13000, endFadeMs: 1000 },
+    30: { len: 30, totalMs: 30000, playMs: 24000, zoomMs: 27000, endFadeMs: 1500 }
+  };
+  function normReelLen(v) { var n = parseInt(v, 10); return n === 30 ? 30 : 15; }
+  function reelTiming(len) { return REEL_TIMINGS[normReelLen(len)]; }
+  function loadReelLenPref() {
+    try { var raw = window.localStorage.getItem(REEL_LEN_KEY); if (raw !== null && raw !== '') return normReelLen(raw); } catch (e) {}
+    return 15;
+  }
+  function saveReelLenPref(len) { try { window.localStorage.setItem(REEL_LEN_KEY, String(normReelLen(len))); } catch (e) {} }
   // v23: WebM 우선 → 최후에 MP4. Android Chrome은 video/mp4;codecs=avc1을
   // '지원'한다고 보고하면서도 stop()/onstop이 지연·누락되거나 잘린/0바이트 파일을 내는 사례가 있어
   // WebM을 먼저 쓰고, 실패하면 다음 후보로 자동 폴백한다(WebM 미지원 iOS Safari는 자동으로 MP4 선택).
@@ -3043,13 +3061,13 @@
   var REEL_VIDEO_BPS = 2500000;     // v25: 8Mbps → 2.5Mbps (720×1280·24fps에 충분)
   var REEL_FRAME_MS = 1000 / REEL_FPS; // 41.67ms — 프레임 최소 간격(수동 requestFrame 공급 간격)
   var REEL_TIMESLICE_MS = 250;      // 250ms마다 청크 수집 — stop()이 안 와도 조각이 남는다
-  var REEL_DRAIN_MS = 450;          // v25: 마지막(15.0초) 프레임 뒤 인코더가 삼킬 시간(≥300ms) 후 requestData()→stop()
-  var REEL_MAX_WALL_MS = 45000;     // v25: 최후 비상 타이머(15.8초 → 45초). 정상 종료는 애니메이션 15.0초 도달이 결정
+  var REEL_DRAIN_MS = 450;          // v25: 마지막 프레임 뒤 인코더가 삼킬 시간(≥300ms) 후 requestData()→stop()
+  var REEL_SAFETY_FACTOR = 3;       // v26: 최후 비상 타이머 = 선택 길이 × 3 (15초 → 45초, 30초 → 90초). 정상 종료는 애니메이션 totalMs 도달이 결정
   var REEL_STALL_GAP_MS = 2500;     // v25: 프레임 사이 2.5초 이상 공백(화면 꺼짐·정지)이면 그 시도는 버리고 처음부터 다시
   var REEL_MAX_RESTARTS = 3;        // v25: 화면 가림/정지로 인한 자동 재시작 최대 횟수
   var REEL_STOP_WATCHDOG_MS = 2500; // stop() 후 이 시간 안에 onstop이 안 오면 requestData()
   var REEL_STOP_HARD_MS = 1800;     // requestData() 후에도 onstop이 없으면 남은 청크로 강제 완료/폴백
-  var REEL_TRUNC_MS = 800;          // v24: 실제 녹화 길이가 15초보다 이만큼 이상 짧으면 '중간에 끊김'으로 판정
+  var REEL_TRUNC_MS = 800;          // v24/v26: 실제 녹화 길이가 선택 길이(15초/30초)보다 이만큼 이상 짧으면 '중간에 끊김'으로 판정
   var REEL_MAX_AUTO_RETRY = 1;      // v24: 끊김 감지 시 자동 재녹화 횟수
   // v25: 릴스 팔로우 카메라도 본편과 같은 임계 감쇠 스프링(위치+속도) — 뚝뚝 끊기는 클램프/스냅 제거
   var REEL_CAM_SMOOTH_S = 0.35, REEL_CAM_SOFT_FRAC = 0.20, REEL_CAM_SOFT_GAIN = 0.35, REEL_CAM_MAX_STEP = 120; // 논리 px(1080 기준) 상태
@@ -3068,6 +3086,8 @@
   }
   var reel = {
     status: 'idle', progress: 0, blob: null, url: '', mime: '', type: '', ext: 'webm', size: 0,
+    // v26: 선택한 릴스 길이(15/30, localStorage 기억) · 이번 녹화의 길이 · 마지막 결과의 길이
+    len: loadReelLenPref(), runLen: 0, doneLen: 0, timing: null,
     cancel: false, timer: 0, rec: null, stream: null, frames: 0, startedAt: 0, error: '', chunks: [], rs: null,
     // v23: 후보 코덱 순회·폴백·워치독·Wake Lock 추적
     stage: '', candidates: [], attemptIdx: -1, attempt: null, attempts: [], wakeLock: null,
@@ -3933,8 +3953,10 @@
     ctx.restore();
   }
 
-  function drawReelAt(ctx, model, assets, tMs) {
+  function drawReelAt(ctx, model, assets, tMs, timing) {
     var rs = reel.rs;
+    // v26: 선택한 길이(15초/30초)의 단계 타임라인 — 재생 → 줌아웃 → 엔드카드
+    var T = timing || (reel.attempt && reel.attempt.timing) || reel.timing || reelTiming(reel.len);
     var rect = SHARE_MAP_RECT;
     var rcx = rect.x + rect.w / 2, rcy = rect.y + rect.h / 2;
     // v25: 720×1280 실제 캔버스 — 1080×1920 논리 좌표를 REEL_SCALE(2/3) 배율로 그린다
@@ -3943,8 +3965,8 @@
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, SHARE_W, SHARE_H);
     var dense = model.fitActs.length > 260;
-    if (tMs < REEL_PLAY_MS) {
-      var p = Math.max(0, Math.min(1, tMs / REEL_PLAY_MS));
+    if (tMs < T.playMs) {
+      var p = Math.max(0, Math.min(1, tMs / T.playMs));
       var targetW = p * model.reelTotalW;
       var cur = reelCursorAt(model, rs, targetW);
       rs.trail.push({ x: cur.x, y: cur.y, t: tMs });
@@ -3972,8 +3994,8 @@
       rs.endCur = reelCursorAt(model, rs, model.reelTotalW);
       rs.camAtEnd = { k: rs.cam ? rs.cam.k : 2.15, cx: rs.cam ? rs.cam.cx : rcx, cy: rs.cam ? rs.cam.cy : rcy };
     }
-    if (tMs < REEL_ZOOM_MS) {
-      var zf = Math.max(0, Math.min(1, (tMs - REEL_PLAY_MS) / (REEL_ZOOM_MS - REEL_PLAY_MS)));
+    if (tMs < T.zoomMs) {
+      var zf = Math.max(0, Math.min(1, (tMs - T.playMs) / (T.zoomMs - T.playMs)));
       var ze = easeInOutCubic(zf);
       var cam = {
         k: rs.camAtEnd.k + (1 - rs.camAtEnd.k) * ze,
@@ -3991,7 +4013,8 @@
       paintShareFooter(ctx);
       return;
     }
-    var ef = Math.max(0, Math.min(1, (tMs - REEL_ZOOM_MS) / 1000));
+    // v26: 엔드카드 페이드인 = 엔드카드 구간의 앞 절반(15초 1.0초 / 30초 1.5초), 나머지는 완성 카드 유지
+    var ef = Math.max(0, Math.min(1, (tMs - T.zoomMs) / Math.max(1, T.endFadeMs)));
     var ea = ef * ef * (3 - 2 * ef);
     paintShareBase(ctx);
     paintShareHeader(ctx, model);
@@ -4021,31 +4044,64 @@
     else setReelStage('릴스 생성 중... ' + pct + '%');
   }
 
+  // v26: 결과 파일 이름·공유 제목은 '그 영상을 실제로 만든 길이'(doneLen)를 쓴다.
+  //  길이를 바꿔도 이미 만든 파일의 이름은 그대로다.
+  function reelDoneLen() { return normReelLen(reel.doneLen || reel.len); }
+  function reelFileBase() { return 'timeline-recap-' + reelDoneLen() + 's'; }
+  function reelTitleLabel() { return reelDoneLen() + '초 릴스'; }
+
+  // v26: 15초 | 30초 세그먼트 — 선택값을 localStorage에 기억하고 버튼·안내를 즉시 갱신한다.
+  function setReelLen(len) {
+    var n = normReelLen(len);
+    if (reel.status === 'recording') { toast('릴스 생성 중에는 길이를 바꿀 수 없어요'); return false; }
+    saveReelLenPref(n);
+    if (reel.len !== n) {
+      reel.len = n;
+      // 이미 만든 다른 길이의 영상은 지우지 않고 그대로 둔다(저장·공유는 그 영상의 길이 이름으로 계속 동작),
+      //  버튼 라벨은 새 길이 기준으로 바로 바뀐다.
+      if (reel.status === 'done' && reel.doneLen && normReelLen(reel.doneLen) !== n) {
+        setReelNotice(reelDoneLen() + '초 릴스는 그대로 저장·공유할 수 있어요 — ' + n + '초 릴스는 버튼을 누르면 새로 만들어요', 'warn');
+      } else setReelNotice('');
+    }
+    updateReelUi(reel.status);
+    return true;
+  }
+
   function updateReelUi(state) {
     if (!btnReel) return;
     var st = state || reel.status;
     var supported = !!pickReelMime();
+    var T = reelTiming(reel.len), len = T.len;
     reelProgressEl.hidden = st !== 'recording';
     btnReelCancel.hidden = st !== 'recording';
     reelDoneEl.hidden = st !== 'done';
+    // v26: 세그먼트 상태 — 녹화 중에는 잠금
+    for (var li = 0; li < reelLenBtns.length; li++) {
+      var lb = reelLenBtns[li];
+      var ll = normReelLen(lb.getAttribute('data-reel-len'));
+      lb.setAttribute('aria-pressed', ll === len ? 'true' : 'false');
+      lb.disabled = (st === 'recording');
+    }
     if (st === 'recording') {
       btnReel.disabled = true;
-      btnReel.textContent = '🎬 릴스 생성 중…';
+      btnReel.textContent = '🎬 ' + len + '초 릴스 생성 중…';
       if (reelNoteEl) reelNoteEl.hidden = true;
     } else if (st === 'done') {
       btnReel.disabled = false;
-      btnReel.textContent = '🎬 15초 릴스 다시 만들기';
+      // 이미 같은 길이로 만든 영상이 있으면 '다시 만들기', 다른 길이로 바꿨으면 새 길이로 처음 만들기
+      btnReel.textContent = (normReelLen(reel.doneLen) === len) ? ('🎬 ' + len + '초 릴스 다시 만들기') : ('🎬 ' + len + '초 릴스');
       if (reelNoteEl) reelNoteEl.hidden = true;
     } else if (st === 'error') {
       btnReel.disabled = !supported || shareState.busy || !shareState.blob;
-      btnReel.textContent = '🎬 15초 릴스 다시 시도';
+      btnReel.textContent = '🎬 ' + len + '초 릴스 다시 시도';
       if (reelNoteEl) reelNoteEl.hidden = true;
     } else {
       btnReel.disabled = !supported || shareState.busy || !shareState.blob;
-      btnReel.textContent = '🎬 15초 릴스';
+      btnReel.textContent = '🎬 ' + len + '초 릴스';
       if (reelNoteEl) {
         reelNoteEl.hidden = false;
-        reelNoteEl.textContent = supported ? '15초 · 720×1280 · 24fps · 브라우저 안에서만 생성 · 화면이 가려지면 돌아와서 처음부터 다시 녹화'
+        reelNoteEl.textContent = supported
+          ? (len + '초(재생 ' + (T.playMs / 1000) + '초 + 줌아웃 ' + ((T.zoomMs - T.playMs) / 1000) + '초 + 엔드카드 ' + ((T.totalMs - T.zoomMs) / 1000) + '초) · 720×1280 · 24fps · 브라우저 안에서만 생성 · 화면이 가려지면 돌아와서 처음부터 다시 녹화')
           : '이 브라우저는 영상 녹화(MediaRecorder)를 지원하지 않아요';
       }
     }
@@ -4067,7 +4123,7 @@
       shareVideoEl.hidden = true;
     }
     shareState.reelPreview = false;
-    reel.blob = null; reel.size = 0; reel.frames = 0; reel.progress = 0;
+    reel.blob = null; reel.size = 0; reel.frames = 0; reel.progress = 0; reel.doneLen = 0;
     resetReelSaveLink();
     if (shareImgEl && shareState.url) { shareImgEl.src = shareState.url; shareImgEl.hidden = false; }
   }
@@ -4107,16 +4163,18 @@
   // v25는 화면이 가려지거나 2.5초 이상 프레임이 끊기면 그 시도를 버리고, 화면이 돌아왔을 때
   // 새 MediaRecorder·새 스트림으로 처음부터 다시 녹화한다 → 항상 깨끗한 15.0초 타임라인.
   function armReelSafety(att) {
-    // v25: 15.8초 벽시계 조기 종료 금지. 정상 종료는 애니메이션이 15.0초 엔드카드까지 그린 뒤(step이 tMs>=REEL_MS)
-    //  스스로 결정한다. 이 타이머는 45초 동안 아무 일도 없을 때만 쓰는 최후 비상 장치다.
+    // v25: 벽시계 조기 종료 금지. 정상 종료는 애니메이션이 totalMs까지 그린 뒤(step이 tMs>=totalMs)
+    //  스스로 결정한다. 이 타이머는 아무 일도 없을 때만 쓰는 최후 비상 장치다.
+    // v26: 비상 타이머 = 선택 길이 × 3 (15초 → 45초, 30초 → 90초)
+    var wallMs = att.timing.totalMs * REEL_SAFETY_FACTOR;
     clearTimeout(reel.safetyTimer); reel.safetyTimer = 0;
     reel.safetyTimer = setTimeout(function () {
       if (att.closed || att.stopRequested) return;
       if (reel.status !== 'recording' || reel.attempt !== att) return;
-      if (window.console) console.warn('[timeline-map] reel safety timer (45s) fired:', att.mime, 'lastTMs', Math.round(att.lastTMs || 0));
+      if (window.console) console.warn('[timeline-map] reel safety timer (' + (wallMs / 1000) + 's) fired:', att.mime, 'lastTMs', Math.round(att.lastTMs || 0));
       if (reelIsHidden()) { abortReelAttempt(att, 'hidden', 0); return; }
-      requestStopReel(att, 'safety-timeout-45s');
-    }, REEL_MAX_WALL_MS);
+      requestStopReel(att, 'safety-timeout');
+    }, wallMs);
   }
   function reelIsHidden() {
     try { return !!(document.hidden || document.visibilityState === 'hidden'); } catch (e) { return false; }
@@ -4190,6 +4248,9 @@
     if (!cands.length) { reel.status = 'unsupported'; updateReelUi('unsupported'); toast('이 브라우저는 영상 생성을 지원하지 않아요'); return; }
     prepareShareGeometry(model);
     if (reel.status === 'done' || reel.status === 'error') clearReelPreview();
+    // v26: 시작 시점의 선택 길이(15/30)를 이번 녹화에 고정한다
+    reel.runLen = normReelLen(reel.len);
+    reel.timing = reelTiming(reel.runLen);
     var waitImage = (!shareState.canvas || shareState.cardKey !== model.key)
       ? buildShareCardImage(model).then(function (res) { applyShareImage(res); })
       : Promise.resolve();
@@ -4221,6 +4282,7 @@
     var mime = reel.candidates[idx];
     if (!mime) { reelAllFailed('사용할 수 있는 영상 코덱이 없어요'); return; }
     var model = reel.model, canvas = reel.canvas, ctx = reel.ctx, assets = reel.assets;
+    var timing = reelTiming(reel.runLen || reel.len);
     var stream = null, rec = null, manual = false, vtrack = null;
     try {
       // v25: captureStream(0) + track.requestFrame() 수동 프레임 공급(Chrome·Firefox).
@@ -4240,6 +4302,8 @@
     var att = {
       idx: idx, mime: mime, type: reelTypeForMime(mime), ext: reelExtForMime(mime),
       rec: rec, stream: stream, chunks: [], bytes: 0, frames: 0,
+      // v26: 이 시도에 고정된 길이·단계 타임라인
+      len: timing.len, timing: timing,
       closed: false, stopRequested: false, startedAt: 0, stopAt: 0,
       // v25: 캡처 방식·프레임 계수·종료 사유·벽시계 진단
       manualTrack: manual ? vtrack : null, captureMode: manual ? 'requestFrame' : 'auto',
@@ -4250,7 +4314,7 @@
     reel.mime = mime; reel.type = att.type; reel.ext = att.ext; reel.chunks = att.chunks;
     reel.status = 'recording'; reel.progress = 0; reel.frames = 0; reel.error = ''; reel.restarting = false;
     reel.stopReason = ''; reel.wallMs = 0; reel.drawnFrames = 0; reel.requestedFrames = 0; reel.captureMode = att.captureMode;
-    reel.rs = { drawer: { doneIdx: 0, paths: {}, km: 0 }, cam: null, camInit: false, dt: 1000 / REEL_FPS, trail: [] };
+    reel.rs = { drawer: { doneIdx: 0, paths: {}, km: 0 }, cam: null, camInit: false, dt: 1000 / REEL_FPS, trail: [], timing: timing };
     if (idx > 0 || (reel.hiddenAborts + reel.stallAborts) > 0) setReelNotice(reelMimeLabel(mime) + '로 녹화 중…', 'warn');
     else setReelNotice('');
     updateReelProgress(0);
@@ -4292,10 +4356,10 @@
     var started = performance.now();
     att.startedAt = started; reel.startedAt = started;
     att.lastFrame = started; att.lastTick = started; att.lastTMs = 0;
-    try { drawReelAt(ctx, model, assets, 0); att.drawnFrames++; reel.drawnFrames++; } catch (e3) { if (window.console) console.warn('reel frame 0', e3); }
+    try { drawReelAt(ctx, model, assets, 0, timing); att.drawnFrames++; reel.drawnFrames++; } catch (e3) { if (window.console) console.warn('reel frame 0', e3); }
     pushFrame();
 
-    // 최후 비상 타이머(45초) — 정상 종료는 아래 step이 애니메이션 15.0초를 실제로 그린 뒤 결정한다
+    // 최후 비상 타이머(선택 길이×3초) — 정상 종료는 아래 step이 애니메이션 totalMs를 실제로 그린 뒤 결정한다
     armReelSafety(att);
 
     function step() {
@@ -4310,18 +4374,19 @@
         return;
       }
       att.lastTick = now;
-      var tMs = Math.min(REEL_MS, Math.max(0, now - att.startedAt));
+      var T = att.timing;
+      var tMs = Math.min(T.totalMs, Math.max(0, now - att.startedAt));
       var dt = Math.max(8, Math.min(120, now - att.lastFrame)); att.lastFrame = now;
       reel.rs.dt = dt;
-      try { drawReelAt(ctx, model, assets, tMs); } catch (e4) { if (window.console) console.warn('reel frame', e4); }
+      try { drawReelAt(ctx, model, assets, tMs, T); } catch (e4) { if (window.console) console.warn('reel frame', e4); }
       att.drawnFrames++; reel.drawnFrames++;
       pushFrame();
       reel.frames++; att.frames++;
       att.lastTMs = tMs;
-      reel.progress = Math.min(1, tMs / REEL_MS);
+      reel.progress = Math.min(1, tMs / T.totalMs);
       updateReelProgress(reel.progress);
-      // v25: 벽시계가 아니라 '애니메이션이 15.0초 엔드카드까지 실제로 그렸는가'로 종료한다
-      if (tMs >= REEL_MS) { finishReelAnimation(att, 'anim-complete'); return; }
+      // v25: 벽시계가 아니라 '애니메이션이 totalMs 엔드카드까지 실제로 그렸는가'로 종료한다
+      if (tMs >= T.totalMs) { finishReelAnimation(att, 'anim-complete'); return; }
       // 24fps 간격 유지 — 그리기+인코딩이 이보다 오래 걸리면 쉽게 다음 프레임으로(실시간 유지)
       var wait = Math.max(0, REEL_FRAME_MS - (performance.now() - now));
       reel.timer = setTimeout(step, wait);
@@ -4341,7 +4406,7 @@
     clearTimeout(reel.timer); reel.timer = 0;
     clearTimeout(reel.safetyTimer); reel.safetyTimer = 0;
     try {
-      drawReelAt(reel.ctx, reel.model, reel.assets, REEL_MS);
+      drawReelAt(reel.ctx, reel.model, reel.assets, att.timing.totalMs, att.timing);
       att.drawnFrames++; reel.drawnFrames++;
       if (att.manualTrack) { try { att.manualTrack.requestFrame(); att.requestedFrames++; reel.requestedFrames++; } catch (e5) {} }
     } catch (e) { if (window.console) console.warn('reel final frame', e); }
@@ -4603,8 +4668,8 @@
       if (reel.status !== 'recording' || reel.attempt !== att) return;
       var actualMs = durationMs > 0 ? durationMs : Math.max(0, (att.lastTMs || 0) + 33);
       att.actualMs = actualMs;
-      // v24: 실측 길이가 15초보다 크게 짧으면(화면 꺼짐·페이지 중단 등으로 프레임이 끊김) 한 번 자동 재녹화
-      if (actualMs < REEL_MS - REEL_TRUNC_MS && (reel.truncRetries || 0) < REEL_MAX_AUTO_RETRY) {
+      // v24/v26: 실측 길이가 선택 길이(15초/30초)보다 크게 짧으면(화면 꺼짐·페이지 중단 등으로 프레임이 끊김) 한 번 자동 재녹화
+      if (actualMs < att.timing.totalMs - REEL_TRUNC_MS && (reel.truncRetries || 0) < REEL_MAX_AUTO_RETRY) {
         reel.truncRetries = (reel.truncRetries || 0) + 1;
         if (window.console) console.warn('[timeline-map] reel truncated at', Math.round(actualMs), 'ms — auto retry', reel.truncRetries);
         setReelNotice(fmtReelSec(actualMs) + '에서 끊겨 자동으로 다시 녹화 중… (' + reel.truncRetries + '/' + REEL_MAX_AUTO_RETRY + ')', 'warn');
@@ -4644,11 +4709,12 @@
     }, 350);
   }
 
-  // v25: 종료 사유를 사람이 읽을 수 있게(배지·배너 진단용)
-  function reelStopReasonLabel(r) {
+  // v25/v26: 종료 사유를 사람이 읽을 수 있게(배지·배너 진단용) — 선택 길이 기준으로 문구를 만든다
+  function reelStopReasonLabel(r, timing) {
+    var T = timing || reelTiming(reel.doneLen || reel.len);
     switch (r) {
-      case 'anim-complete': return '애니메이션 15초 완료';
-      case 'safety-timeout-45s': return '45초 비상 타이머';
+      case 'anim-complete': return '애니메이션 ' + (T.totalMs / 1000) + '초 완료';
+      case 'safety-timeout': return (T.totalMs * REEL_SAFETY_FACTOR / 1000) + '초 비상 타이머';
       case 'external-stop': return '수동 종료';
       case 'hidden': return '화면 가림';
       case 'stall': return '프레임 중단';
@@ -4657,8 +4723,10 @@
   }
   function applyReelDone(att, blob, actualMs) {
     if (reel.url) { try { URL.revokeObjectURL(reel.url); } catch (e4) {} }
-    var durMs = actualMs > 0 ? actualMs : REEL_MS;
-    var truncated = durMs < REEL_MS - REEL_TRUNC_MS;
+    var T = att.timing || reelTiming(reel.runLen || reel.len);
+    var durMs = actualMs > 0 ? actualMs : T.totalMs;
+    var truncated = durMs < T.totalMs - REEL_TRUNC_MS;
+    reel.doneLen = T.len; // v26: 이 결과물의 실제 길이(저장 파일명·배지·공유 제목 기준)
     reel.blob = blob; reel.size = blob.size; reel.url = URL.createObjectURL(blob);
     reel.type = att.type; reel.ext = att.ext; reel.mime = att.mime;
     reel.actualMs = durMs; reel.truncated = truncated;
@@ -4681,12 +4749,13 @@
     // v23: 진짜 <a download> 링크 — 모바일 크롬에서 직접 탭하면 그대로 저장된다
     if (btnReelSave) {
       btnReelSave.setAttribute('href', reel.url);
-      btnReelSave.setAttribute('download', 'timeline-recap.' + att.ext);
+      // v26: timeline-recap-15s.webm · timeline-recap-30s.webm
+      btnReelSave.setAttribute('download', reelFileBase() + '.' + att.ext);
       btnReelSave.removeAttribute('aria-disabled');
     }
     // v25: 끊겼을 때는 이유·벽시계·그린 프레임 수까지 한 줄로 남겨 다음 디버깅을 한 번에 끝낸다
     if (truncated) {
-      setReelNotice('영상이 ' + fmtReelSec(durMs) + '에서 끊겼어요 — 이유: ' + reelStopReasonLabel(att.stopReason)
+      setReelNotice('영상이 ' + fmtReelSec(durMs) + '에서 끊겼어요 — 이유: ' + reelStopReasonLabel(att.stopReason, T)
         + ' · 벽시계 ' + fmtReelSec(att.wallMs || 0) + ' · 그린 프레임 ' + (att.drawnFrames || 0) + '장'
         + ' · ' + reelMimeLabel(att.mime) + ' · ' + (att.captureMode === 'requestFrame' ? '수동 프레임' : '자동 캡처'), 'warn');
     } else setReelNotice('');
@@ -4719,15 +4788,15 @@
   // 데스크톱 등에서 JS로 저장할 때 쓰는 폴백(모바일 '릴스 저장'은 <a download>가 직접 처리)
   function saveReel() {
     if (!reel.blob) return;
-    var name = 'timeline-recap.' + reel.ext;
+    var name = reelFileBase() + '.' + reel.ext;
     downloadBlobFile(reel.blob, name);
     toast('릴스를 저장했어요 (' + name + ')');
   }
   function shareReelNative() {
     if (!reel.blob) return;
-    var name = 'timeline-recap.' + reel.ext;
+    var name = reelFileBase() + '.' + reel.ext;
     var m = shareState.model;
-    shareBlobFile(reel.blob, name, (m ? m.title + ' · 15초 릴스' : '15초 요약 릴스'),
+    shareBlobFile(reel.blob, name, (m ? m.title + ' · ' + reelTitleLabel() : reelDoneLen() + '초 요약 릴스'),
       '이 브라우저에서는 공유 시트를 지원하지 않아 영상으로 저장했어요');
   }
 
@@ -4743,9 +4812,17 @@
   }
   function reelInfo() {
     var att = reel.attempt;
+    var T = (att && att.timing) || reel.timing || reelTiming(reel.len);
     return {
       status: reel.status, progress: Math.round(reel.progress * 1000) / 1000, bytes: reel.size,
       mime: reel.mime, type: reel.type, ext: reel.ext, frames: reel.frames, error: reel.error,
+      // v26: 길이 선택(15/30) · 단계 타임라인 · 저장 파일명
+      len: normReelLen(reel.len), runLen: reel.runLen || 0, doneLen: reel.doneLen || 0,
+      totalMs: T.totalMs, playMs: T.playMs, zoomMs: T.zoomMs,
+      safetyMs: T.totalMs * REEL_SAFETY_FACTOR, truncMs: T.totalMs - REEL_TRUNC_MS,
+      lenKey: REEL_LEN_KEY, lenSaved: loadReelLenPref(),
+      btnText: btnReel ? btnReel.textContent : '',
+      seg: reelLenBtns.map(function (b) { return { len: normReelLen(b.getAttribute('data-reel-len')), pressed: b.getAttribute('aria-pressed') === 'true', disabled: !!b.disabled }; }),
       actualMs: Math.round(reel.actualMs || 0), truncated: !!reel.truncated, truncRetries: reel.truncRetries || 0,
       // v25: 왜·어떻게 끝났는지 100% 추적용
       stopReason: att ? (att.stopReason || (att.stopRequested ? '' : 'recording')) : reel.stopReason,
@@ -5050,14 +5127,25 @@
     // (모바일 크롬은 JS 합성 클릭보다 사용자 직접 탭을 훨씬 잘 받아준다 — 기본 동작을 막지 않는다)
     if (btnReelSave) btnReelSave.addEventListener('click', function () {
       if (!reel.blob || !btnReelSave.getAttribute('href')) return;
-      toast('릴스를 저장했어요 (timeline-recap.' + reel.ext + ')');
+      toast('릴스를 저장했어요 (' + reelFileBase() + '.' + reel.ext + ')');
     });
     if (btnReelBackImg) btnReelBackImg.addEventListener('click', showShareImageAgain);
+    // v26: 릴스 길이 세그먼트(15초 | 30초)
+    for (var rli = 0; rli < reelLenBtns.length; rli++) {
+      (function (b) {
+        b.addEventListener('click', function () { setReelLen(b.getAttribute('data-reel-len')); });
+      })(reelLenBtns[rli]);
+    }
 
     // ----- sidebar drawer (mobile) -----
     btnSidebar.addEventListener('click', function () { openSidebar(app.getAttribute('data-sidebar') !== 'open'); });
     $('btnSidebarClose').addEventListener('click', function () { openSidebar(false); });
     backdrop.addEventListener('click', function () { openSidebar(false); });
+    // v26: 사이드바 아래 안내 링크 — 모바일 드로어를 닫고 페이지 맨 아래 안내 섹션(#guide)으로 이동
+    var linkGuide = $('linkGuide');
+    if (linkGuide) linkGuide.addEventListener('click', function () {
+      if (app && app.getAttribute('data-sidebar') === 'open') openSidebar(false);
+    });
 
     // ----- map style -----
     var styleBtns = document.querySelectorAll('.map-style button');
@@ -5339,7 +5427,10 @@
       frameData: function () { try { return reel.canvas ? reel.canvas.toDataURL('image/png') : ''; } catch (e) { return ''; } },
       // v24 검사용: 지금 녹화를 정상 종료(짧게 끊긴 상황 재현) · WebM 실측 길이 함수
       stopNow: function () { if (reel.attempt) requestStopReel(reel.attempt, 'external-stop'); },
-      webmMs: function (u8) { return measureWebmMs(u8); }
+      webmMs: function (u8) { return measureWebmMs(u8); },
+      // v26 검사용: 길이 선택(15/30)
+      setLen: setReelLen,
+      lenInfo: function () { return { len: normReelLen(reel.len), saved: loadReelLenPref(), key: REEL_LEN_KEY, timings: REEL_TIMINGS }; }
     },
     // v16: IndexedDB 로컬 캐시 훅 (검사용)
     cacheInfo: function () {
@@ -5388,6 +5479,8 @@
     btnShareClose = $('btnShareClose'); btnShareNative = $('btnShareNative'); btnShareSave = $('btnShareSave'); btnShareReplay = $('btnShareReplay');
     btnReel = $('btnReel'); btnReelCancel = $('btnReelCancel'); reelProgressEl = $('reelProgress'); reelBarFillEl = $('reelBarFill'); reelTextEl = $('reelText');
     reelDoneEl = $('reelDone'); reelSizeEl = $('reelSize'); btnReelShare = $('btnReelShare'); btnReelSave = $('btnReelSave'); btnReelBackImg = $('btnReelBackImg'); reelNoteEl = $('reelNote'); reelNoticeEl = $('reelNotice');
+    // v26: 릴스 길이 세그먼트 버튼(15초 | 30초)
+    reelLenBtns = Array.prototype.slice.call(document.querySelectorAll('[data-reel-len]'));
     modeBars = $('modeBars'); monthBars = $('monthBars'); topPlaces = $('topPlaces'); dayList = $('dayList'); dayCount = $('dayCount');
     topPlacesMode = $('topPlacesMode'); btnHomeExclude = $('btnHomeExclude');
     legend = $('legend'); sidebar = $('sidebar');

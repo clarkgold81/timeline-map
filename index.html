@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0a0e15">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d131d'/%3E%3Cpath d='M12 44c9-2 10-16 20-16s8 9 20-6' stroke='%23FFD166' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='51' cy='23' r='5' fill='%234FA3FF'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=25">
+<link rel="stylesheet" href="styles.css?v=26">
 </head>
 <body>
 <div id="app" class="app" data-sidebar="closed">
@@ -97,7 +97,7 @@
           <div id="dayList" class="day-list"></div>
         </section>
 
-        <p class="sidebar-foot">지도 타일 © Esri (Dark Gray) · © OpenStreetMap contributors<br>모든 기록은 이 브라우저 안에서만 계산됩니다.</p>
+        <p class="sidebar-foot">지도 타일 © Esri (Dark Gray) · © OpenStreetMap contributors<br>모든 기록은 이 브라우저 안에서만 계산됩니다.<br><a class="sidebar-foot-link" id="linkGuide" href="#guide">사용 방법 · 자주 묻는 질문 · 개인정보 처리방침 ↓</a></p>
       </div>
     </aside>
     <div id="backdrop" class="backdrop"></div>
@@ -185,6 +185,98 @@
     </div>
   </footer>
 </div>
+
+<!-- v26: 사용 방법 · 자주 묻는 질문 · 개인정보 처리방침 (지도·재생 UI 아래, 스크롤해야 보이는 안내 영역) -->
+<section id="guide" class="info-wrap" aria-label="사용 방법, 자주 묻는 질문, 개인정보 처리방침">
+  <div class="info-inner">
+    <div class="info-head">
+      <h2>Timeline Map 안내</h2>
+      <p>Google 지도 타임라인을 브라우저에서 바로 재생하고, 15초·30초 요약 릴스로 저장할 수 있는 무료 웹 앱입니다. 아래에서 사용 방법과 자주 묻는 질문, 개인정보 처리방침을 확인하세요.</p>
+    </div>
+
+    <details class="info-card" id="infoGuide" open>
+      <summary class="info-summary">
+        <span class="info-num" aria-hidden="true">1</span>
+        <span class="info-heading"><strong>사용 방법</strong><small>내보내기 → 불러오기 → 기간 보기 → 15초·30초 릴스 저장</small></span>
+        <span class="info-chev" aria-hidden="true"></span>
+      </summary>
+      <div class="info-body">
+        <h3 class="info-h">1) 타임라인 내보내기</h3>
+        <ul class="info-list">
+          <li><b>안드로이드</b> — 설정 → 위치 → 위치 서비스 → 타임라인 → 타임라인 데이터 내보내기 → <code>Timeline.json</code>을 기기에 저장</li>
+          <li><b>아이폰</b> — Google 지도 앱 → 프로필 → 설정 → 개인 콘텐츠 → 타임라인 데이터 내보내기 → 파일에 저장 → <code>location-history.json</code></li>
+        </ul>
+        <h3 class="info-h">2) 파일 불러오기</h3>
+        <p>왼쪽 분석 패널의 업로드 상자에 파일을 끌어다 놓거나 <b>파일 선택</b>을 누르세요. 분석이 끝나면 지도에 이동 기록이 그려지고, 분석 결과는 이 브라우저의 IndexedDB에 저장되어 다음에 열 때 바로 복원됩니다.</p>
+        <h3 class="info-h">3) 기간 골라 보기 (연도 &gt; 월 &gt; 일)</h3>
+        <p>재생바의 <b>전체</b> 버튼 옆에서 <b>연도별 → 월별 → 일별</b>을 차례로 고르면 그 기간만 지도·통계·공유 카드·릴스에 반영됩니다. 재생 속도는 <b>하루당 −/+</b>로 0.1초 단위로 조절하고, 스크러버를 끌어 아무 시점이나 볼 수 있습니다.</p>
+        <h3 class="info-h">4) 요약 릴스 만들기 (15초 / 30초)</h3>
+        <p>재생이 끝나면 이동 기록 공유 카드가 자동으로 열립니다. 카드 아래 <b>릴스 길이</b>에서 <b>15초</b> 또는 <b>30초</b>를 고른 뒤 <b>🎬 15초 릴스</b>(또는 <b>🎬 30초 릴스</b>)를 누르면 720×1280 · 24fps 세로 영상이 브라우저 안에서 만들어집니다.</p>
+        <ul class="info-list">
+          <li><b>15초</b> — 지도 재생 11초 + 줌아웃 2초 + 엔드카드 2초</li>
+          <li><b>30초</b> — 지도 재생 24초 + 줌아웃 3초 + 엔드카드 3초</li>
+          <li>완성되면 <b>릴스 저장</b>(<code>timeline-recap-15s.webm</code> 또는 <code>timeline-recap-30s.webm</code>)이나 <b>릴스 공유하기</b>로 저장·공유하고, 고른 길이는 이 브라우저에 기억됩니다.</li>
+        </ul>
+      </div>
+    </details>
+
+    <details class="info-card" id="infoFaq">
+      <summary class="info-summary">
+        <span class="info-num" aria-hidden="true">2</span>
+        <span class="info-heading"><strong>자주 묻는 질문</strong><small>서버 전송 · 파일 크기 · 아이폰 파일 · 기록 삭제 · 릴스 오류 · 브라우저</small></span>
+        <span class="info-chev" aria-hidden="true"></span>
+      </summary>
+      <div class="info-body info-faq">
+        <details class="faq-item">
+          <summary>타임라인 파일이 서버로 전송되나요?</summary>
+          <p>아니요. 선택한 파일은 사용자의 브라우저 안에서만 열고 계산합니다. 운영자를 거치는 서버가 없어 파일이 외부로 올라가지 않으며, 공유 카드와 릴스 영상도 기기 안에서 만들어집니다.</p>
+        </details>
+        <details class="faq-item">
+          <summary>파일이 큰데 얼마나 걸리나요?</summary>
+          <p>수만~수십만 건의 위치 기록도 브라우저 메모리에서 처리합니다. 한 번 분석한 결과는 IndexedDB에 저장되어 다음 방문부터는 불러오기 없이 바로 열립니다. 아주 큰 파일은 기기 성능에 따라 분석에 수십 초가 걸릴 수 있으니 진행 표시가 끝날 때까지 창을 그대로 두세요.</p>
+        </details>
+        <details class="faq-item">
+          <summary>아이폰에서 내보낸 파일도 되나요?</summary>
+          <p>네. Google 지도 앱에서 내보낸 <code>location-history.json</code>(최상위가 배열인 형식)을 그대로 읽습니다. 예전 Google Takeout의 <code>Records.json</code>과 <code>timelineObjects</code> 형식도 자동으로 변환해 열립니다.</p>
+        </details>
+        <details class="faq-item">
+          <summary>저장된 기록을 지우려면 어떻게 하나요?</summary>
+          <p>분석 패널의 <b>저장된 기록 삭제</b>를 누르면 이 브라우저(IndexedDB)에 저장된 타임라인 캐시가 바로 지워집니다. 카메라 줌·집 제외·하루당 재생 시간·릴스 길이 같은 설정값도 함께 지우려면 브라우저 설정에서 이 사이트의 데이터를 삭제하세요.</p>
+        </details>
+        <details class="faq-item">
+          <summary>릴스가 중간에 멈추거나 짧게 끊기면 어떻게 하나요?</summary>
+          <p>생성 중에 화면이 꺼지거나 다른 앱으로 전환되면 그 녹화는 버리고, 돌아왔을 때 처음부터 다시 만듭니다. 화면을 켜 둔 채 기다려 주세요. 영상이 짧게 끝나면 자동으로 한 번 더 녹화하고, 그래도 짧으면 결과 배지에 실제 길이를 그대로 표시합니다. 계속 실패하면 페이지를 새로고침한 뒤 다시 시도해 보세요.</p>
+        </details>
+        <details class="faq-item">
+          <summary>어떤 브라우저에서 동작하나요?</summary>
+          <p>최신 Chrome·Edge·Firefox·Safari(HTTPS)에서 동작합니다. 릴스는 브라우저의 MediaRecorder 기능을 사용하며, 이를 지원하지 않는 브라우저에서는 릴스 버튼이 비활성화되고 공유 이미지 카드는 그대로 사용할 수 있습니다.</p>
+        </details>
+      </div>
+    </details>
+
+    <details class="info-card" id="infoPrivacy">
+      <summary class="info-summary">
+        <span class="info-num" aria-hidden="true">3</span>
+        <span class="info-heading"><strong>개인정보 처리방침</strong><small>기기 안에서만 처리 · 지도 타일 · 브라우저 저장 · 쿠키·광고</small></span>
+        <span class="info-chev" aria-hidden="true"></span>
+      </summary>
+      <div class="info-body">
+        <ul class="info-list">
+          <li><b>처리 장소</b> — Timeline Map은 가입과 로그인이 없는 정적 웹 앱입니다. 사용자가 고른 타임라인 JSON 파일과 그로부터 계산된 기록은 사용자의 기기 브라우저 메모리와 IndexedDB에만 머무르며, 운영자나 외부 서버로 전송·저장되지 않습니다.</li>
+          <li><b>결과물</b> — 공유 이미지와 릴스 영상도 브라우저 안에서 만들어지며, 사용자가 직접 저장하거나 공유할 때만 기기를 벗어납니다.</li>
+          <li><b>지도 타일</b> — 지도 배경은 Esri(Dark Gray)와 OpenStreetMap 공개 타일을 불러와 표시합니다. 이때 타일 서버에 표시를 위한 타일 요청(접속 IP·브라우저 정보 같은 일반적인 웹 요청 정보)이 전송되며, 공유 카드와 릴스도 같은 공개 타일을 이용합니다.</li>
+          <li><b>브라우저 저장</b> — 이 브라우저에는 설정값(카메라 줌, 집 제외, 하루당 재생 시간, 릴스 길이)과 분석한 타임라인 캐시가 저장됩니다. 분석 패널의 <b>저장된 기록 삭제</b> 또는 브라우저의 사이트 데이터 삭제로 언제든 지울 수 있습니다.</li>
+          <li><b>쿠키·광고</b> — 현재 쿠키, 방문 통계, 광고는 사용하지 않습니다. 추후 광고(Google AdSense 등)나 통계 도구를 도입하면 이 방침을 갱신해 이곳에 안내합니다.</li>
+          <li><b>문의</b> — 버그 신고나 문의는 GitHub 저장소 <a href="https://github.com/clarkgold81/timeline-map/issues" target="_blank" rel="noopener noreferrer">clarkgold81/timeline-map</a>의 Issues에 남겨 주세요.</li>
+        </ul>
+        <p class="info-updated">최종 수정일: 2027년 1월 1일</p>
+      </div>
+    </details>
+
+    <p class="info-foot">Timeline Map · 지도 타일 © Esri (Dark Gray) · © OpenStreetMap contributors</p>
+  </div>
+</section>
+
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <div id="shareCard" class="share-card" hidden role="dialog" aria-modal="true" aria-labelledby="shareTitle">
@@ -211,6 +303,13 @@
       <button id="btnShareReplay" class="btn btn-ghost" type="button">다시 보기</button>
     </div>
     <div class="share-reel">
+      <div class="reel-len-row">
+        <span class="reel-len-label" id="reelLenLabel">릴스 길이</span>
+        <span class="reel-len-seg" id="reelLenSeg" role="group" aria-labelledby="reelLenLabel">
+          <button class="reel-len-btn" type="button" data-reel-len="15" aria-pressed="true">15초</button>
+          <button class="reel-len-btn" type="button" data-reel-len="30" aria-pressed="false">30초</button>
+        </span>
+      </div>
       <div class="reel-row">
         <button id="btnReel" class="btn btn-reel" type="button">🎬 15초 릴스</button>
         <button id="btnReelCancel" class="btn btn-ghost btn-sm" type="button" hidden>취소</button>
@@ -228,13 +327,13 @@
           <button id="btnReelBackImg" class="link-btn" type="button">이미지로 보기</button>
         </div>
       </div>
-      <p class="reel-note" id="reelNote">15초 · 720×1280 · 24fps · 브라우저 안에서만 생성 · 화면이 가려지면 돌아와서 처음부터 다시 녹화</p>
+      <p class="reel-note" id="reelNote">15초(재생 11초 + 줌아웃 2초 + 엔드카드 2초) · 720×1280 · 24fps · 브라우저 안에서만 생성 · 화면이 가려지면 돌아와서 처음부터 다시 녹화</p>
     </div>
   </div>
 </div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="demo-data.js"></script>
-<script src="app.js?v=25"></script>
+<script src="app.js?v=26"></script>
 </body>
 </html>

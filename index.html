@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <title>Timeline Map — 내 1년 이동 지도</title>
-<meta name="description" content="Google 지도 Timeline.json을 브라우저에서만 분석해 1년의 이동을 지도 위에 재생하는 무료 웹 앱. 파일은 서버로 전송되지 않습니다.">
+<meta name="description" content="Google 지도 Timeline.json을 브라우저에서만 분석해 이동 기록을 지도 위에 재생하는 무료 웹 앱. 파일은 서버로 전송되지 않습니다.">
 <meta name="theme-color" content="#0a0e15">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d131d'/%3E%3Cpath d='M12 44c9-2 10-16 20-16s8 9 20-6' stroke='%23FFD166' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='51' cy='23' r='5' fill='%234FA3FF'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=24">
+<link rel="stylesheet" href="styles.css?v=25">
 </head>
 <body>
 <div id="app" class="app" data-sidebar="closed">
@@ -25,27 +25,7 @@
       </svg>
       <div class="brand-text">
         <strong>Timeline Map</strong>
-        <span>1년의 이동을 지도 위에</span>
       </div>
-    </div>
-    <div class="privacy-pill" id="privacyPill" title="업로드한 파일은 브라우저 메모리 안에서만 읽고 분석합니다. 서버·분석 도구로 아무것도 보내지 않습니다.">
-      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-3 8.3-7 10-4-1.7-7-5.6-7-10V6l7-3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 12l2.2 2.2L15.5 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span>파일은 브라우저 안에서만 처리 · 서버 전송 0</span>
-    </div>
-    <div class="top-actions">
-      <button id="btnUploadTop" class="btn btn-primary" type="button">
-        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 16V5m0 0l-4 4m4-4l4 4M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span class="btn-label">내 파일 올리기</span>
-      </button>
-      <button id="btnDemo" class="btn btn-ghost" type="button" title="가상의 데모 데이터로 되돌리기">데모</button>
-      <button id="btnShareImg" class="btn btn-ghost" type="button" title="이동 기록을 이미지 카드 · 15초 릴스로 공유" aria-label="이동 기록 이미지 공유">
-        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="18" cy="5" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="6" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="19" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8.3 10.8l7.4-4.4M8.3 13.2l7.4 4.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        <span class="btn-label">이미지 공유</span>
-      </button>
-      <button id="btnPng" class="btn btn-ghost" type="button" title="현재 화면을 PNG 이미지로 저장">
-        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3v12H4V7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-        <span class="btn-label">PNG 저장</span>
-      </button>
     </div>
   </header>
 
@@ -76,28 +56,9 @@
           </div>
           <p class="privacy-note" id="privacyNote">🔒 파일은 내 기기 브라우저(IndexedDB)에만 저장되며 서버로 전송되지 않습니다.</p>
           <input type="file" id="fileInput" accept=".json,application/json,application/octet-stream,text/plain" aria-label="Timeline.json 파일 선택" hidden>
-          <div class="upload-row">
-            <button id="btnPhotos" class="btn btn-sm btn-ghost" type="button" title="휴대폰·PC에서 사진 여러 장을 한 번에 골라 GPS 위치를 읽는다">
-              <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3v12H4V7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-              사진 여러 장 고르기
-            </button>
-            <button id="btnPhotoFolder" class="btn btn-sm btn-ghost" type="button" title="PC에서 사진 폴더를 통째로 고르기">
-              📁 폴더째 선택
-            </button>
-            <label class="chk"><input type="checkbox" id="chkPhotos" checked><span>사진 핀 표시</span></label>
-            <input type="file" id="photoInput" accept="image/jpeg,image/jpg,image/heic,image/heif,image/avif,.jpg,.jpeg,.heic,.heif,.HEIC,.HEIF,.avif,.AVIF" aria-label="사진 파일 고르기" multiple hidden>
-            <input type="file" id="photoFolderInput" accept="image/jpeg,image/jpg,image/heic,image/heif,image/avif,.jpg,.jpeg,.heic,.heif,.HEIC,.HEIF,.avif,.AVIF" webkitdirectory directory multiple hidden>
-          </div>
-          <div id="photoInfo" class="photo-info" hidden></div>
-          <div class="upload-row photo-json-row">
-            <button id="btnPhotoExport" class="btn btn-sm btn-ghost" type="button" title="스캔한 사진 위치만 photo-locations.json으로 저장" disabled>⬇ 위치만 JSON 저장</button>
-            <button id="btnPhotoImport" class="btn btn-sm btn-ghost" type="button" title="photo-locations.json 불러오기 (타임라인과 따로 동작)">⬆ 위치 JSON 불러오기</button>
-            <input type="file" id="photoJsonInput" accept=".json,application/json,application/octet-stream,text/plain" aria-label="photo-locations.json 불러오기" hidden>
-          </div>
           <div class="upload-row cache-row" id="cacheRow">
             <span id="cacheStatus" class="cache-status" title="내 기기 브라우저(IndexedDB)에만 저장되는 타임라인 캐시 — 서버로 전송되지 않습니다">저장된 기록 없음</span>
-            <button id="btnCacheDemo" class="btn btn-sm btn-ghost" type="button" title="저장된 기록은 그대로 두고 데모만 보기">데모 보기</button>
-            <button id="btnCacheClear" class="btn btn-sm btn-ghost" type="button" title="브라우저(IndexedDB)에 저장된 타임라인·사진 위치 캐시를 지우고 데모로 되돌리기" disabled>데모로 되돌리기 (캐시 삭제)</button>
+            <button id="btnCacheClear" class="btn btn-sm btn-ghost" type="button" title="브라우저(IndexedDB)에 저장된 타임라인 캐시를 지우기" disabled>저장된 기록 삭제</button>
           </div>
           <div id="loadProgress" class="load-progress" hidden>
             <div class="load-bar"><i id="loadBarFill"></i></div>
@@ -193,8 +154,9 @@
       </div>
       <div class="ctrl-group period" role="group" aria-label="기간 필터">
         <button id="btnAll" class="seg-btn" type="button" aria-pressed="true">전체</button>
-        <select id="monthSel" aria-label="월별 보기"><option value="">월별 보기</option></select>
-        <select id="daySel" aria-label="하루 보기"><option value="">하루 보기</option></select>
+        <select id="yearSel" aria-label="연도별 보기"><option value="">연도별</option></select>
+        <select id="monthSel" aria-label="월별 보기"><option value="">월별</option></select>
+        <select id="daySel" aria-label="일별 보기"><option value="">일별</option></select>
       </div>
       <div class="ctrl-group speed" role="group" aria-label="재생 속도 — 하루당 1.0초">
         <span class="speed-label" aria-hidden="true">하루당</span>
@@ -266,14 +228,13 @@
           <button id="btnReelBackImg" class="link-btn" type="button">이미지로 보기</button>
         </div>
       </div>
-      <p class="reel-note" id="reelNote">15초 · 1080×1920 · 30fps · 브라우저 안에서만 생성 · 다른 앱으로 전환해도 이어서 녹화</p>
+      <p class="reel-note" id="reelNote">15초 · 720×1280 · 24fps · 브라우저 안에서만 생성 · 화면이 가려지면 돌아와서 처음부터 다시 녹화</p>
     </div>
   </div>
 </div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="demo-data.js"></script>
-<script src="exif.js?v=24"></script>
-<script src="app.js?v=24"></script>
+<script src="app.js?v=25"></script>
 </body>
 </html>

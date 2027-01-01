@@ -18,11 +18,9 @@
     { id: 'walking', label: '도보', color: '#6EE7A0', types: ['WALKING', 'ON_FOOT'] },
     { id: 'running', label: '러닝', color: '#FF9F43', types: ['RUNNING', 'HIKING', 'JOGGING'] },
     { id: 'subway', label: '지하철', color: '#4FA3FF', types: ['IN_SUBWAY', 'IN_TRAM'] },
-    { id: 'bus', label: '버스', color: '#FFD166', types: ['IN_BUS'] },
-    { id: 'car', label: '차량', color: '#C792EA', types: ['IN_PASSENGER_VEHICLE', 'DRIVING'] },
+    // v25: 버스·차량·자전거·오토바이 4개를 '차량·대중교통' 하나로 통합(지하철·도보·러닝·기차·비행은 유지)
+    { id: 'vehicle', label: '차량·대중교통', color: '#C792EA', types: ['IN_BUS', 'IN_PASSENGER_VEHICLE', 'DRIVING', 'CYCLING', 'IN_BICYCLE', 'MOTORCYCLING'] },
     { id: 'train', label: '기차', color: '#A78BFA', types: ['IN_TRAIN', 'IN_RAIL_VEHICLE'] },
-    { id: 'cycling', label: '자전거', color: '#4DD0E1', types: ['CYCLING', 'IN_BICYCLE'] },
-    { id: 'moto', label: '오토바이', color: '#F472B6', types: ['MOTORCYCLING'] },
     { id: 'flight', label: '비행', color: '#FF7A59', types: ['FLYING', 'IN_FLIGHT'] },
     { id: 'other', label: '기타', color: '#94A3B8', types: [] }
   ];
@@ -32,6 +30,25 @@
     m.types.forEach(function (t) { TYPE2MODE[t] = m.id; });
   });
   function modeOf(type) { return TYPE2MODE[type] || 'other'; }
+  // v25: 예전 캐시(IndexedDB)에 남아 있는 bus/car/cycling/moto 이동을 통합 그룹으로 옮긴다
+  var MODE_ALIAS = { bus: 'vehicle', car: 'vehicle', cycling: 'vehicle', moto: 'vehicle' };
+  function normalizeModes(ds) {
+    if (!ds || !Array.isArray(ds.activities)) return ds;
+    var changed = false, i;
+    for (i = 0; i < ds.activities.length; i++) {
+      var a = ds.activities[i];
+      if (a && MODE_ALIAS[a.mode]) { a.mode = MODE_ALIAS[a.mode]; changed = true; }
+    }
+    if (changed) {
+      var ms = {};
+      for (i = 0; i < ds.activities.length; i++) {
+        var A = ds.activities[i], g = ms[A.mode] || (ms[A.mode] = { count: 0, km: 0 });
+        g.count++; g.km += A.dist;
+      }
+      ds.modeStats = ms;
+    }
+    return ds;
+  }
 
   // ---------- tiny helpers ----------
   function $(id) { return document.getElementById(id); }
@@ -154,7 +171,7 @@
     fileName: '',
     fileBytes: 0,
     parseMs: 0,
-    period: { mode: 'all', month: '', day: '' },
+    period: { mode: 'all', year: '', month: '', day: '' },
     domain: { t0: 0, t1: 1 },
     t: 0,
     playing: false,
@@ -174,9 +191,6 @@
     highlight: null,
     cursor: null,
     kmNow: 0,
-    photos: [],
-    photoKeys: {},
-    showPhotos: true,
     drawCount: 0,
     activeDay: '',
     cached: false,        // v16: IndexedDB 캐시에 내 타임라인(파싱된 데이터셋)이 저장돼 있음
@@ -250,11 +264,11 @@
   }
 
   // ---------- DOM refs ----------
-  var app, dropzone, fileInput, photoInput, photoFolderInput, photoJsonInput, loadProgress, loadBarFill, loadText, photoInfo, uploadNote;
+  var app, dropzone, fileInput, loadProgress, loadBarFill, loadText, uploadNote;
   var dataBadge, statGrid, periodLabel, modeBars, monthBars, topPlaces, topPlacesMode, btnHomeExclude, dayList, dayCount, legend, sidebar;
   var hudDate, hudTime, hudMode, hudPlace, hudKm, hudMove, hudLoc, hudLocText, timeLabel, scrubber, progLabel, speedHint;
   var speedValue, secDown, secUp;
-  var btnPlay, btnAll, monthSel, daySel, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, chkPhotos, zoomSel;
+  var btnPlay, btnAll, yearSel, monthSel, daySel, btnSidebar, backdrop, toastEl, dropOverlay, mapNotice, zoomSel;
   // v22: 공유 이미지 카드 / 15초 릴스 DOM
   var shareCardEl, shareImgEl, shareVideoEl, shareLoadingEl, shareStatusEl;
   var btnShareImg, btnShareClose, btnShareNative, btnShareSave, btnShareReplay;
@@ -263,7 +277,6 @@
   // ---------- map globals ----------
   var map = null, canvas = null, cctx = null, canvasW = 0, canvasH = 0, canvasDpr = 0;
   var tileLayer = null, tileStyle = 'dark', tileErr = 0, tileOk = 0;
-  var photoLayer = null;
   var drawRaf = 0, rafId = 0, lastNow = 0;
   var noticeTimer = 0, toastTimer = 0;
   var loadSeq = 0; // 파일/데모 로드 순번 — 늦게 끝난 이전 로드가 최신 결과를 덮어쓰지 않게
@@ -745,6 +758,14 @@
       mm.km += dd.km; mm.acts += dd.acts; mm.visits += dd.visits; mm.dayCount++;
     });
     var months = Object.keys(monthMap).sort().map(function (key) { return monthMap[key]; });
+    // v25: 연도별 집계 — 연도별 > 월별 > 일별 계층 선택의 최상위
+    var yearMap = {};
+    months.forEach(function (mm) {
+      var yk = mm.key.slice(0, 4);
+      var yy = yearMap[yk] || (yearMap[yk] = { key: yk, km: 0, acts: 0, visits: 0, dayCount: 0, months: [] });
+      yy.km += mm.km; yy.acts += mm.acts; yy.visits += mm.visits; yy.dayCount += mm.dayCount; yy.months.push(mm.key);
+    });
+    var years = Object.keys(yearMap).sort().map(function (key) { return yearMap[key]; });
 
     var totalKm = 0, modeStats = {}, t0 = Infinity, t1 = -Infinity;
     for (i = 0; i < acts.length; i++) {
@@ -763,6 +784,7 @@
       activities: acts, visits: visR, clusters: clusters, topClusters: clusters.slice(0, 10),
       homeClusterCount: clusters.filter(function (c4) { return c4.isHome; }).length,
       days: days, dayMap: dayMap, months: months, monthMap: monthMap,
+      years: years, yearMap: yearMap,
       totalKm: totalKm, modeStats: modeStats, t0: t0, t1: t1, clusterCount: clusters.length
     };
   }
@@ -971,8 +993,6 @@
     canvas.className = 'tl-canvas';
     canvas.setAttribute('aria-hidden', 'true');
     pane.appendChild(canvas);
-
-    photoLayer = L.layerGroup().addTo(map);
 
     map.on('move zoom viewreset resize moveend', scheduleDraw);
     map.on('zoomend', function () { scheduleDraw(); });
@@ -1639,6 +1659,7 @@
     if (state.moves && state.moves.length) state.t = state.moves[0].T0;
     else state.t = periodStartT();
     trailPts.length = 0;
+    camVx = 0; camVy = 0; camVz = 0; // v25: 스프링 속도 초기화
   }
 
   function periodStartT() {
@@ -1899,9 +1920,7 @@
         case 'flight': return flightZoom(a, T, prof);
         case 'train': z = km > 60 ? 11.5 : 12.4; break;
         case 'subway': z = km > 15 ? 11.8 : 12.6; break;
-        case 'bus': z = km > 20 ? 11.7 : 12.8; break;
-        case 'car': case 'moto': z = km > 45 ? 11.8 : (km > 8 ? 12.8 : 13.5); break;
-        case 'cycling': z = 13.6; break;
+        case 'vehicle': z = km > 45 ? 11.8 : (km > 8 ? 12.8 : 13.5); break;
         case 'walking': z = 15.0; break;
         case 'running': z = 14.5; break;
         default: z = 14.0;
@@ -1911,13 +1930,63 @@
   }
   var camDriving = false; // 우리가 setView로 움직이는 중인지(사용자 조작과 구분)
   var camTargetZ = null;  // 히스테리시스가 적용된 줌 목표
-  // v21: 카메라 팬(중심 lat/lng) 부드러운 지수 이징 — alpha = 1 - exp(-dt/tau)
-  // v22: 90% → 80% 느낌으로 완화 — 평소 TAU_PAN_MS=200ms(60fps 프레임당 ~8%, 0.25초에 ~72% 수렴),
-  //  나라 이동(비행·≥500km)은 TAU_PAN_FLIGHT_MS=140ms로 조금 더 빠르게.
-  //  커서가 화면 중심에서 뷰포트 최소변의 22%를 넘지 않도록 소프트 클램프(프레임 지연 여유를 둬 22%에서 클램프), 30% 넘는 급점프는 즉시 스냅.
-  var TAU_PAN_MS = 200, TAU_PAN_FLIGHT_MS = 140, PAN_CLAMP_FRAC = 0.22, PAN_SNAP_FRAC = 0.30;
-  // v21: 즉시 정중앙 동기화(재생 시작·일시정지·스크러버 이동·초기화·엔딩 아웃트로 진입)
+  // v25: 카메라 팬 — 임계 감쇠 스프링(위치 + 속도 camVx/camVy, ω = 2π / smoothTime, 오버슈트 0)
+  //  · 하드 스냅(PAN_SNAP_FRAC 30% 즉시 텔레포트) 제거 — 일반 이동·재생 중에는 절대 튀지 않는다.
+  //    수천 km급 비정상 결측 갭은 먼 거리일수록 잠시 줌아웃(farBias)해 활공하듯 따라간다.
+  //  · 하드 클램프(PAN_CLAMP_FRAC 22% 픽셀 벽) 제거 — 커서가 소프트 임계(22%)를 넘으면
+  //    복원력(ω)이 벗어난 정도에 비례해 커지는 부드러운 스프링(soft gain)만 작용한다.
+  //  · Web Mercator 정규 좌표([0,1]²)에서 직접 적분 → 위도별 픽셀 왜곡 없음.
+  //  · 줌(nZ)도 같은 임계 감쇠 스프링(위치 z + 속도 camVz)으로 맞춰 방향 전환·속도 변화 때 꺾임/튕김 0.
+  //  · camVx=camVy=camVz=0 스냅은 재생 시작·일시정지·스크러버 이동·시점 이동 때만.
+  var PAN_SMOOTH_S = 0.30, PAN_SMOOTH_FLIGHT_S = 0.20;
+  var ZOOM_SMOOTH_S = 0.30, ZOOM_SMOOTH_FLIGHT_S = 0.20;
+  var PAN_SOFT_FRAC = 0.22, PAN_FAR_FRAC = 0.90, PAN_SOFT_GAIN = 0.35, PAN_MAX_STEP_PX = 96;
+  var CAM_WORLD_PX = 256; // Web Mercator 줌 0 세계 크기(px)
+  var camVx = 0, camVy = 0, camVz = 0; // 정규 Mercator 좌표/초, 줌 레벨/초
+  var camDiag = { offsetPx: 0, boost: 1, farBias: 0, omega: 0 };
+  // 임계 감쇠 스프링 1축 해석해: x'' + 2ωx' + ω²x = 0 → 오버슈트 없음
+  function critSpringStep(x0, v0, omega, dtS) {
+    if (!(dtS > 0)) return { x: x0, v: v0 };
+    var e = Math.exp(-omega * dtS);
+    var c1 = v0 + omega * x0;
+    var x = (x0 + c1 * dtS) * e;
+    var v = (v0 - omega * c1 * dtS) * e;
+    // 목표를 가로지르면 그 자리에서 멈춰 오버슈트 0 보장
+    if (x0 !== 0 && x * x0 < 0) { x = 0; v = 0; }
+    return { x: x, v: v };
+  }
+  // 임의 좌표계(px 등)에서 위치+속도 상태 cam을 목표(tx,ty)로 스프링 추적 — 릴스 카메라와 공용
+  function followSpring(cam, tx, ty, dtS, smoothS, softPx, gain, maxStep) {
+    dtS = Math.max(0.001, Math.min(0.12, dtS));
+    var omega = (2 * Math.PI) / Math.max(0.05, smoothS);
+    var ox = cam.cx - tx, oy = cam.cy - ty;
+    var d = Math.sqrt(ox * ox + oy * oy);
+    var boost = 1;
+    if (softPx > 0 && d > softPx) boost = 1 + gain * Math.min(1, (d - softPx) / softPx);
+    var om = omega * boost;
+    var sx = critSpringStep(ox, cam.vx || 0, om, dtS);
+    var sy = critSpringStep(oy, cam.vy || 0, om, dtS);
+    // 안전 속도 상한(프레임당 px) — 먼 순간이동에서도 1프레임 점프가 보이지 않게
+    var nx = cam.cx + sx.x - ox, ny = cam.cy + sy.x - oy;
+    var ddx = nx - cam.cx, ddy = ny - cam.cy, dd = Math.sqrt(ddx * ddx + ddy * ddy);
+    if (maxStep > 0 && dd > maxStep) {
+      var sc = maxStep / dd;
+      sx.x = ox + ddx * sc; sy.x = oy + ddy * sc;
+      sx.v = (ddx * sc) / dtS; sy.v = (ddy * sc) / dtS;
+    }
+    cam.cx = tx + sx.x; cam.cy = ty + sy.x;
+    cam.vx = sx.v; cam.vy = sy.v;
+    cam.boost = boost;
+    return d;
+  }
+  // Web Mercator y([0,1]) → 위도(도)
+  function invMercY(y) {
+    var n = Math.PI * (1 - 2 * y);
+    return Math.atan(Math.sinh(Math.max(-20, Math.min(20, n)))) * 180 / Math.PI;
+  }
+  // v21/v25: 즉시 정중앙 동기화(재생 시작·일시정지·스크러버 이동·초기화·엔딩 아웃트로 진입) + 스프링 속도 초기화
   function snapCameraToCursor() {
+    camVx = 0; camVy = 0; camVz = 0;
     if (!map || !state.data) return false;
     var cur = computeCursor(state.t, state.domain);
     if (!cur || cur.lat == null) return false;
@@ -1931,70 +2000,92 @@
     camDriving = false;
     return true;
   }
-  // 시네마틱 자동 추적 카메라(모든 데이터셋 공통): 재생 중 현재 위치를 부드러운 지수 이징(v21)으로 따라가고,
+  // 시네마틱 자동 추적 카메라(v25: 임계 감쇠 스프링): 재생 중 현재 위치를 위치+속도 스프링으로 따라가고,
   // 이동수단·거리·비행 진행도·재생 속도에 맞춰 줌인·줌아웃한다. Leaflet 애니메이션을 예약하지 않으므로
   // 일시정지·기간 전환 직후에 카메라가 튀는 일이 없다.
   function smoothCamera(dt) {
     if (!state.follow || !state.playing) return;
-    // 이번 프레임 시각의 현재 위치(지도 컨테이너 정중앙에 놓을 좌표)
     var cur = computeCursor(state.t, state.domain);
     if (!cur || cur.lat == null) return;
     state.cursor = cur;
     var prof = camProfile();
     var c = map.getCenter();
     var z = map.getZoom();
+    var dtS = Math.max(0.001, Math.min(0.12, dt / 1000));
 
-    // --- 1) 줌: 속도별 상한 + 히스테리시스 + 지수 감쇠 + 최대 변화 속도 제한 ---
-    // 비행은 궤적 전체가 보이도록 크루즈까지 부드럽게 줌아웃해야 하므로, 비행 구간에서는 히스테리시스와
-    // 줌 변화 속도 제한을 풀고(촬영 길이로 속도를 조절) 도시 줌 상한만 그대로 적용한다.
+    // --- 1) 목표 줌 (속도별 상한 + 히스테리시스, 비행은 줌 제한 해제) ---
     var isFlight = !!(cur.act && cur.act.mode === 'flight');
+    var isLongFlight = !!(cur.act && isLongMove(cur.act));
     var wantZ = desiredZoom(cur, state.t, prof);
     if (wantZ == null) wantZ = z;
+
+    // 현재 중심 → 커서(가까운 ±360 경도 사본)의 Web Mercator 픽셀 거리(현재 줌 기준)
+    var tgtLng = cur.lng;
+    while (tgtLng - c.lng > 180) tgtLng -= 360;
+    while (tgtLng - c.lng < -180) tgtLng += 360;
+    var mx = mercX(c.lng), my = mercY(c.lat);
+    var tx = mercX(tgtLng), ty = mercY(cur.lat);
+    var mapSize = map.getSize();
+    var minDim = Math.max(1, Math.min(mapSize.x, mapSize.y));
+    var worldPx0 = CAM_WORLD_PX * Math.pow(2, z);
+    var odx0 = mx - tx, ody0 = my - ty;
+    var farPx = Math.sqrt(odx0 * odx0 + ody0 * ody0) * worldPx0;
+    // 아주 먼 순간이동(비정상 결측 갭·대륙 이동): 하드 스냅 대신 거리에 비례해 잠시 줌아웃해 활공하듯 따라간다
+    var farBias = 0;
+    if (!isLongFlight && farPx > minDim * PAN_FAR_FRAC) {
+      farBias = Math.min(2.5, Math.log(Math.max(1, farPx / (minDim * PAN_FAR_FRAC))) / Math.LN2);
+    }
+    if (farBias > 0) wantZ = Math.max(1, wantZ - farBias);
+
     var hyst = isFlight ? Math.min(prof.zoomHyst, 0.2) : prof.zoomHyst;
     if (camTargetZ === null) camTargetZ = wantZ;
     else if (Math.abs(wantZ - camTargetZ) > hyst) camTargetZ = wantZ;
     var tz = camTargetZ;
-    // v11: v8과 v9의 중간 — 줌 감쇠 시상수(tauZoomOut/In)를 중간값으로 두어 이동하는 느낌을 살린다(비행 중 상한 260/220ms).
-    var tauZ = tz < z ? (isFlight ? Math.min(prof.tauZoomOut, 260) : prof.tauZoomOut) : (isFlight ? Math.min(prof.tauZoomIn, 220) : prof.tauZoomIn);
-    var dZ = (tz - z) * (1 - Math.exp(-dt / tauZ));
+
+    // --- 2) 줌: 팬과 같은 임계 감쇠 스프링(위치 z + 속도 camVz), ω = 2π / smoothTime ---
+    var smoothZ = isFlight ? ZOOM_SMOOTH_FLIGHT_S : ZOOM_SMOOTH_S;
+    var spZ = critSpringStep(z - tz, camVz, (2 * Math.PI) / smoothZ, dtS);
+    var dZ = spZ.x - (z - tz);
     var maxUp = (isFlight ? 30 : prof.zoomInPerSec) * dt / 1000, maxDown = (isFlight ? 30 : prof.zoomOutPerSec) * dt / 1000;
     if (dZ > maxUp) dZ = maxUp; else if (dZ < -maxDown) dZ = -maxDown;
     var nZ = z + dZ;
-    if (Math.abs(nZ - tz) < 0.01) nZ = tz;
+    if (Math.abs(nZ - tz) < 0.01) { nZ = tz; camVz = 0; }
+    else camVz = dZ / dtS; // 속도 제한에 걸려도 속도 상태가 실제 이동과 연속되게 맞춘다
+    nZ = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), nZ));
 
-    // --- 2) 팬: v21 부드러운 지수 이징 추적 — v22에서 80% 느낌으로 완화(TAU_PAN_MS 200 · FLIGHT 140) ---
-    // 매 프레임 중심 = 현재 위치로 하드 스냅하지 않고 alpha=1-exp(-dt/tau)로 이징,
-    // 커서가 중심에서 뷰포트 최소변의 22%를 넘지 않게 소프트 클램프(30% 초과 급점프는 즉시 스냅).
-    // (경도는 현재 중심과 가장 가까운 ±360 사본으로 이어 붙여 날짜변경선에서도 튀지 않게 한다)
-    var tgtLng = cur.lng;
-    while (tgtLng - c.lng > 180) tgtLng -= 360;
-    while (tgtLng - c.lng < -180) tgtLng += 360;
-    var isLongFlight = !!(cur.act && isLongMove(cur.act));
-    var mapSize = map.getSize();
-    var minDim = Math.max(1, Math.min(mapSize.x, mapSize.y));
-    var pCur = map.project([cur.lat, tgtLng], nZ);
-    var pCen = map.project([c.lat, c.lng], nZ);
-    var pdx = pCur.x - pCen.x, pdy = pCur.y - pCen.y;
-    var pDist0 = Math.sqrt(pdx * pdx + pdy * pdy);
-    var tLat, tLng;
-    if (pDist0 > minDim * PAN_SNAP_FRAC) {
-      tLat = cur.lat; tLng = tgtLng; // 급점프(날짜 전환 등)는 즉시 따라붙음
-    } else {
-      var tauPan = isLongFlight ? TAU_PAN_FLIGHT_MS : TAU_PAN_MS;
-      var alphaPan = 1 - Math.exp(-dt / tauPan);
-      tLat = c.lat + (cur.lat - c.lat) * alphaPan;
-      tLng = c.lng + (tgtLng - c.lng) * alphaPan;
-      var pT = map.project([tLat, tLng], nZ);
-      var ox = pCur.x - pT.x, oy = pCur.y - pT.y;
-      var offD = Math.sqrt(ox * ox + oy * oy);
-      if (offD > minDim * PAN_CLAMP_FRAC) { // 소프트 클램프: 커서가 화면 중심에서 22% 이상 벗어나지 않게(22%에서 클램프)
-        var kk = (minDim * PAN_CLAMP_FRAC) / offD;
-        var cl = map.unproject(L.point(pCur.x - ox * kk, pCur.y - oy * kk), nZ);
-        tLat = cl.lat; tLng = cl.lng;
-      }
+    // --- 3) 팬: Web Mercator 정규 좌표에서 임계 감쇠 스프링 직접 적분 ---
+    // 오프셋(중심−커서)이 소프트 임계(minDim의 22%)를 넘으면 복원력(ω)이 초과분에 비례해 커진다(하드 벽 없음).
+    var smoothPan = isLongFlight ? PAN_SMOOTH_FLIGHT_S : PAN_SMOOTH_S;
+    var omegaPan = (2 * Math.PI) / smoothPan;
+    var worldPx = CAM_WORLD_PX * Math.pow(2, nZ);
+    var softN = (minDim * PAN_SOFT_FRAC) / worldPx;
+    var odx = mx - tx, ody = my - ty;
+    var od = Math.sqrt(odx * odx + ody * ody);
+    var boost = 1, offPxv = od * worldPx;
+    if (od > softN) boost = 1 + PAN_SOFT_GAIN * Math.min(1, (od - softN) / softN);
+    var om = omegaPan * boost;
+    var sx = critSpringStep(odx, camVx, om, dtS);
+    var sy = critSpringStep(ody, camVy, om, dtS);
+    var ncx = tx + sx.x, ncy = ty + sy.x;
+    // 속도 상한(프레임당 96px): 먼 순간이동에서도 카메라가 1프레임에 튀지 않는다(연속 이동·가속은 그대로)
+    var wpxNow0 = CAM_WORLD_PX * Math.pow(2, nZ);
+    var ddx = (ncx - mx) * wpxNow0, ddy = (ncy - my) * wpxNow0, ddpx = Math.sqrt(ddx * ddx + ddy * ddy);
+    if (ddpx > PAN_MAX_STEP_PX) {
+      var scv = PAN_MAX_STEP_PX / ddpx;
+      ncx = mx + (ncx - mx) * scv; ncy = my + (ncy - my) * scv;
+      sx.x = ncx - tx; sy.x = ncy - ty;
+      sx.v = (ncx - mx) / dtS; sy.v = (ncy - my) / dtS;
     }
+    camVx = sx.v; camVy = sy.v;
+    var nLat = Math.max(-85, Math.min(85, invMercY(ncy)));
+    var nLng = ncx * 360 - 180;
+    // 진단값(테스트·디버그): 실제 화면 기준 커서 오프셋(px)
+    var wpxNow = CAM_WORLD_PX * Math.pow(2, nZ);
+    camDiag.offsetPx = Math.sqrt(sx.x * sx.x + sy.x * sy.x) * wpxNow;
+    camDiag.boost = boost; camDiag.farBias = farBias; camDiag.omega = om;
+
     camDriving = true;
-    map.setView([tLat, tLng], nZ, { animate: false });
+    map.setView([nLat, nLng], nZ, { animate: false });
     camDriving = false;
   }
 
@@ -2028,18 +2119,59 @@
   // =====================================================================
   // Period
   // =====================================================================
+  // v25: 데이터에 존재하는 연도 목록(구버전 캐시처럼 years가 없으면 months에서 즉시 계산)
+  function dataYears(d) {
+    if (!d) return [];
+    if (Array.isArray(d.years) && d.years.length) return d.years;
+    var ym = {};
+    (d.months || []).forEach(function (mm) {
+      var yk = mm.key.slice(0, 4);
+      var yy = ym[yk] || (ym[yk] = { key: yk, km: 0, acts: 0, visits: 0, dayCount: 0, months: [] });
+      yy.km += mm.km; yy.acts += mm.acts; yy.visits += mm.visits; yy.dayCount += mm.dayCount; yy.months.push(mm.key);
+    });
+    var out = Object.keys(ym).sort().map(function (k) { return ym[k]; });
+    d.years = out; d.yearMap = ym;
+    return out;
+  }
+  function yearRange(year) {
+    var ys = new Date(+year, 0, 1).getTime(), ye = new Date(+year + 1, 0, 1).getTime();
+    return [ys, ye];
+  }
+  // 기간 객체를 정규화: mode별로 상위 계층(year/month/day)을 항상 채워 UI 계층(연도>월>일)을 유지한다
+  function normPeriod(period, prev) {
+    var mode = (period && period.mode) || 'all';
+    var out = { mode: mode, year: (period && period.year) || '', month: (period && period.month) || '', day: (period && period.day) || '' };
+    if (mode === 'day') {
+      if (out.day) { out.year = out.day.slice(0, 4); out.month = out.day.slice(0, 7); }
+    } else if (mode === 'month') {
+      if (out.month) out.year = out.month.slice(0, 4);
+    } else if (mode === 'year') {
+      if (!out.year) out.year = (out.month || out.day || '').slice(0, 4) || ((prev && prev.year) || '');
+    }
+    if (out.mode === 'day' && !out.day) out.mode = out.month ? 'month' : (out.year ? 'year' : 'all');
+    if (out.mode === 'month' && !out.month) out.mode = out.year ? 'year' : 'all';
+    if (out.mode === 'year' && !out.year) out.mode = 'all';
+    if (out.mode === 'year') { out.month = ''; out.day = ''; }
+    if (out.mode === 'month') { out.day = ''; }
+    if (out.mode === 'all') { out.year = ''; out.month = ''; out.day = ''; }
+    return out;
+  }
   function domainFor(period) {
     var d = state.data;
     if (!d) return { t0: 0, t1: 1 };
-    if (period.mode === 'month' && period.month) {
-      var r = monthRange(period.month);
-      var t0 = Math.max(d.t0, r[0]), t1 = Math.min(d.t1, r[1]);
-      if (t1 > t0) return { t0: t0, t1: t1 };
-    } else if (period.mode === 'day' && period.day) {
+    if (period.mode === 'day' && period.day) {
       var s = dayStartFromKey(period.day);
       var e = new Date(s);
       e.setDate(e.getDate() + 1);
-      return { t0: s, t1: e.getTime() };
+      return { t0: s, t1: e.getTime() - 1 };
+    } else if (period.mode === 'month' && period.month) {
+      var r = monthRange(period.month);
+      var t0 = Math.max(d.t0, r[0]), t1 = Math.min(d.t1, r[1] - 1);
+      if (t1 > t0) return { t0: t0, t1: t1 };
+    } else if (period.mode === 'year' && period.year) {
+      var yr = yearRange(period.year);
+      var yt0 = Math.max(d.t0, yr[0]), yt1 = Math.min(d.t1, yr[1] - 1);
+      if (yt1 > yt0) return { t0: yt0, t1: yt1 };
     }
     return { t0: d.t0, t1: d.t1 };
   }
@@ -2048,7 +2180,7 @@
     opts = opts || {};
     stopPlayback();
     camTargetZ = null;
-    state.period = { mode: period.mode, month: period.month || '', day: period.day || '' };
+    state.period = normPeriod(period, state.period);
     state.domain = domainFor(state.period);
     buildMoves();
     resetToStart();
@@ -2065,12 +2197,17 @@
   function syncPeriodUI() {
     var p = state.period;
     btnAll.setAttribute('aria-pressed', p.mode === 'all' ? 'true' : 'false');
-    monthSel.value = p.mode === 'month' ? p.month : '';
-    monthSel.classList.toggle('active', p.mode === 'month');
-    daySel.value = p.mode === 'day' ? p.day : '';
-    daySel.classList.toggle('active', p.mode === 'day');
+    rebuildSelects(); // v25: 연도 > 월 > 일 계층에 맞춰 옵션·선택값을 다시 채운다
+    if (yearSel) {
+      yearSel.value = p.year || '';
+      yearSel.classList.toggle('active', !!p.year);
+    }
+    monthSel.value = (p.mode === 'month' || p.mode === 'day') ? (p.month || '') : '';
+    monthSel.classList.toggle('active', !!(p.mode === 'month' || p.mode === 'day') && !!p.month);
+    daySel.value = p.mode === 'day' ? (p.day || '') : '';
+    daySel.classList.toggle('active', p.mode === 'day' && !!p.day);
     var cols = monthBars.querySelectorAll('.month-col');
-    for (var i = 0; i < cols.length; i++) cols[i].setAttribute('aria-pressed', (p.mode === 'month' && cols[i].getAttribute('data-month') === p.month) ? 'true' : 'false');
+    for (var i = 0; i < cols.length; i++) cols[i].setAttribute('aria-pressed', ((p.mode === 'month' || p.mode === 'day') && cols[i].getAttribute('data-month') === p.month) ? 'true' : 'false');
   }
   function updateSpeedHint() {
     // v20: 하루당 표시 시간(초) — 일반 이동은 거리 비례 분배, 나라 이동(비행·≥500km)은 3.0초 고정
@@ -2365,6 +2502,7 @@
   // =====================================================================
   function periodText() {
     var p = state.period, d = state.data;
+    if (p.mode === 'year') return p.year + '년';
     if (p.mode === 'month') { var q = p.month.split('-'); return q[0] + '년 ' + (+q[1]) + '월'; }
     if (p.mode === 'day') return fmtDateFull(dayStartFromKey(p.day));
     var a = new Date(d.t0), b = new Date(d.t1);
@@ -2374,6 +2512,7 @@
     var p = state.period;
     if (p.mode === 'day') return 1;
     if (p.mode === 'month') { var r = monthRange(p.month); return Math.round((r[1] - r[0]) / DAY); }
+    if (p.mode === 'year') { var yr = yearRange(p.year); return Math.round((yr[1] - yr[0]) / DAY); }
     return Math.max(1, Math.round((midnightOf(state.data.t1) - midnightOf(state.data.t0)) / DAY) + 1);
   }
 
@@ -2470,15 +2609,16 @@
     });
     $('btnModeAll').style.visibility = Object.keys(state.hidden).length ? 'visible' : 'hidden';
 
-    // ---- 월별 막대 ----
+    // ---- 월별 막대 (v25: 선택한 연도가 있으면 그 해의 월만) ----
     monthBars.textContent = '';
     var maxM = 0;
-    d.months.forEach(function (mm) { if (mm.km > maxM) maxM = mm.km; });
-    var multiYear = d.months.length && d.months[0].key.slice(0, 4) !== d.months[d.months.length - 1].key.slice(0, 4);
-    d.months.forEach(function (mm) {
+    var barMonths = d.months.filter(function (mm) { return !per.year || mm.key.slice(0, 4) === per.year; });
+    barMonths.forEach(function (mm) { if (mm.km > maxM) maxM = mm.km; });
+    var multiYear = barMonths.length && barMonths[0].key.slice(0, 4) !== barMonths[barMonths.length - 1].key.slice(0, 4);
+    barMonths.forEach(function (mm) {
       var col = document.createElement('button');
       col.type = 'button'; col.className = 'month-col'; col.setAttribute('data-month', mm.key);
-      col.setAttribute('aria-pressed', (per.mode === 'month' && per.month === mm.key) ? 'true' : 'false');
+      col.setAttribute('aria-pressed', ((per.mode === 'month' || per.mode === 'day') && per.month === mm.key) ? 'true' : 'false');
       col.setAttribute('aria-label', mm.key + ' ' + fmtKm(mm.km) + ' km');
       col.title = mm.key + ' · ' + fmtKm(mm.km) + ' km · 활동 ' + mm.acts + '건 · ' + mm.dayCount + '일 기록';
       var mv = document.createElement('span'); mv.className = 'm-val'; mv.textContent = fmtKmShort(mm.km);
@@ -2490,8 +2630,10 @@
       ml.textContent = multiYear ? mm.key.slice(2, 4) + '.' + (+mm.key.slice(5)) : (+mm.key.slice(5)) + '월';
       col.appendChild(mv); col.appendChild(mt); col.appendChild(ml);
       col.addEventListener('click', function () {
-        if (state.period.mode === 'month' && state.period.month === mm.key) setPeriod({ mode: 'all' });
-        else setPeriod({ mode: 'month', month: mm.key });
+        if ((state.period.mode === 'month' || state.period.mode === 'day') && state.period.month === mm.key) {
+          // 같은 월을 다시 누르면 한 단계 위(연도)로, 연도가 없으면 전체로
+          if (state.period.year) setPeriod({ mode: 'year', year: state.period.year }); else setPeriod({ mode: 'all' });
+        } else setPeriod({ mode: 'month', month: mm.key });
       });
       monthBars.appendChild(col);
     });
@@ -2616,20 +2758,42 @@
 
   function rebuildSelects() {
     var d = state.data;
-    var multiYear = d.months.length && d.months[0].key.slice(0, 4) !== d.months[d.months.length - 1].key.slice(0, 4);
+    if (!d) return;
+    var p = state.period || { mode: 'all', year: '', month: '', day: '' };
+    var years = dataYears(d);
+    var multiYear = years.length > 1;
+    var selYear = p.year || '';
+    var selMonth = p.month || '';
+    // 연도 (단일 연도 데이터도 항상 표시)
+    if (yearSel) {
+      yearSel.textContent = '';
+      var y0 = document.createElement('option'); y0.value = ''; y0.textContent = '연도별'; yearSel.appendChild(y0);
+      years.forEach(function (yy) {
+        var o = document.createElement('option'); o.value = yy.key;
+        o.textContent = yy.key + '년';
+        o.title = yy.key + '년 · ' + fmtKm(yy.km) + ' km · 활동 ' + yy.acts + '건 · ' + yy.dayCount + '일 기록';
+        yearSel.appendChild(o);
+      });
+    }
+    // 월 (선택한 연도에 속한 월만)
     monthSel.textContent = '';
-    var o0 = document.createElement('option'); o0.value = ''; o0.textContent = '월별 보기'; monthSel.appendChild(o0);
+    var o0 = document.createElement('option'); o0.value = ''; o0.textContent = '월별'; monthSel.appendChild(o0);
     d.months.forEach(function (mm) {
+      if (selYear && mm.key.slice(0, 4) !== selYear) return;
       var o = document.createElement('option'); o.value = mm.key;
-      o.textContent = mm.key.slice(0, 4) + '년 ' + (+mm.key.slice(5)) + '월';
+      o.textContent = (selYear || !multiYear) ? ((+mm.key.slice(5)) + '월') : (mm.key.slice(0, 4) + '년 ' + (+mm.key.slice(5)) + '월');
       monthSel.appendChild(o);
     });
+    // 일 (선택한 연·월에 속한 날만 — 월을 고르기 전에는 그 해의 날)
     daySel.textContent = '';
-    var o1 = document.createElement('option'); o1.value = ''; o1.textContent = '하루 보기'; daySel.appendChild(o1);
+    var o1 = document.createElement('option'); o1.value = ''; o1.textContent = '일별'; daySel.appendChild(o1);
     d.days.forEach(function (dd) {
+      if (selYear && dd.key.slice(0, 4) !== selYear) return;
+      if (selMonth && dd.key.slice(0, 7) !== selMonth) return;
       var dt = new Date(dd.dateMs);
       var o = document.createElement('option'); o.value = dd.key;
-      o.textContent = multiYear ? dd.key + ' (' + WD[dt.getDay()] + ')' : (dt.getMonth() + 1) + '월 ' + dt.getDate() + '일 (' + WD[dt.getDay()] + ')';
+      var prefix = (selYear || !multiYear) ? '' : (dd.key.slice(2, 4) + '.');
+      o.textContent = prefix + (dt.getMonth() + 1) + '/' + dt.getDate() + ' (' + WD[dt.getDay()] + ')';
       daySel.appendChild(o);
     });
   }
@@ -2846,310 +3010,11 @@
     }
   }
 
-  // =====================================================================
-  // Photos (EXIF) — 헤더 64KB만 읽는 경량 일괄 스캔 + 이어붙이기/중복제거 + 위치 JSON 저장·불러오기
-  // =====================================================================
-  var PHOTO_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3v12H4V7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
-  var PHOTO_HEAD_BYTES = 65536; // 파일 맨 앞 64KB만 잘라 EXIF를 읽는다 (전체 파일 로드 금지 — HEIC도 meta/Exif item만 추가 슬라이스)
-  var PHOTO_SCAN_LIMIT = 5000;  // 한 번에 고른 사진의 안전상한
-  var MAX_PHOTO_THUMBS = 40;    // 메모리 보호: 최근 40장만 썸네일(ObjectURL) 유지
-  var PHOTO_PIN_LIMIT = 250;    // 이보다 많으면 가벼운 원형 마커로 그린다
-
-  // 사진 종류: JPEG / HEIC·HEIF / AVIF (MIME이 비어 있어도 확장자로 판별 — 안드로이드 선택기 대응)
-  function photoKindOf(f) {
-    var t = String((f && f.type) || '').toLowerCase();
-    var n = String((f && f.name) || '').toLowerCase();
-    if (/^image\/jpe?g$/.test(t) || /\.jpe?g$/.test(n)) return 'jpeg';
-    if (/^image\/(heic|heif)$/.test(t) || /\.(heic|heif)$/.test(n)) return 'heic';
-    if (/^image\/(avif)$/.test(t) || /\.avif$/.test(n)) return 'avif';
-    return '';
-  }
-  function findPhotoByKey(key) {
-    for (var i = state.photos.length - 1; i >= 0; i--) if (state.photos[i] && state.photos[i].key === key) return state.photos[i];
-    return null;
-  }
-  function isPhotoFile(f) { return !!photoKindOf(f); }
-  function photoKindByName(name) {
-    var n = String(name || '').toLowerCase();
-    if (/\.(heic|heif)$/.test(n)) return 'heic';
-    if (/\.avif$/.test(n)) return 'avif';
-    if (/\.jpe?g$/.test(n)) return 'jpeg';
-    return '';
-  }
-  // 중복 판별 키: (촬영시각 + 좌표) 또는 (파일명 + 크기)
-  function photoKeyOf(rec) {
-    if (rec.dateMs != null) return 't|' + rec.dateMs + '|' + rec.lat.toFixed(6) + '|' + rec.lng.toFixed(6);
-    return 'n|' + (rec.name || '') + '|' + (rec.size || 0);
-  }
-
-  function photoPopup(p) {
-    var wrap = document.createElement('div'); wrap.className = 'photo-pop';
-    var kind = p.kind || photoKindByName(p.name);
-    if (p.url) {
-      var img = document.createElement('img'); img.src = p.url; img.alt = p.name || '사진'; wrap.appendChild(img);
-    } else if (kind === 'heic' || kind === 'avif') {
-      // HEIC/HEIF·AVIF는 브라우저 <img> 디코딩이 안 되는 경우가 많아 썸네일 대신 배지 플레이스홀더
-      var ph = document.createElement('div'); ph.className = 'pp-noimg pp-iso';
-      var bd = document.createElement('span'); bd.className = 'iso-badge'; bd.textContent = kind === 'heic' ? 'HEIC' : 'AVIF';
-      ph.appendChild(bd);
-      ph.appendChild(document.createTextNode(' 썸네일 생략'));
-      wrap.appendChild(ph);
-    } else {
-      var no = document.createElement('div'); no.className = 'pp-noimg';
-      no.textContent = '위치 정보만 저장된 사진 (미리보기 생략)';
-      wrap.appendChild(no);
-    }
-    var d = document.createElement('div'); d.className = 'pp-date';
-    d.textContent = p.dateMs ? fmtFullDateTime(p.dateMs) : '촬영 시각 정보 없음';
-    wrap.appendChild(d);
-    var s = document.createElement('div'); s.className = 'pp-sub';
-    s.textContent = 'GPS ' + p.lat.toFixed(4) + ', ' + p.lng.toFixed(4);
-    wrap.appendChild(s);
-    if (p.name) { var n = document.createElement('div'); n.className = 'pp-sub'; n.textContent = p.name; wrap.appendChild(n); }
-    // v16: IndexedDB 캐시에서 복원된 사진 핀 (썸네일은 세션 한정이라 좌표·시각·파일명만 복원)
-    if (p.cached && !p.url) {
-      var cl = document.createElement('div'); cl.className = 'pp-sub pp-cache';
-      cl.textContent = '캐시됨 (썸네일 재선택 가능)';
-      wrap.appendChild(cl);
-    }
-    return wrap;
-  }
-
-  function renderPhotoMarkers() {
-    if (!photoLayer) return;
-    photoLayer.clearLayers();
-    if (!state.showPhotos) return;
-    var usePin = state.photos.length <= PHOTO_PIN_LIMIT;
-    var icon = usePin ? L.divIcon({ className: 'photo-pin-wrap', html: '<div class="photo-pin">' + PHOTO_SVG + '</div>', iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -14] }) : null;
-    state.photos.forEach(function (p) {
-      var m = usePin
-        ? L.marker([p.lat, p.lng], { icon: icon, keyboard: false, title: '사진' })
-        : L.circleMarker([p.lat, p.lng], { radius: 5, color: '#0a0e15', weight: 1.2, fillColor: '#4FA3FF', fillOpacity: 0.9 });
-      m.bindPopup(function () { return photoPopup(p); }, { maxWidth: 220, className: 'photo-pop-wrap' });
-      m.addTo(photoLayer);
-    });
-  }
-
-  function updatePhotoExport() {
-    var b = $('btnPhotoExport');
-    if (b) b.disabled = !state.photos.length;
-  }
-
-  function handlePhotoFiles(fileList) {
-    var arr = Array.prototype.slice.call(fileList || []);
-    if (!arr.length) return;
-    var photos = arr.filter(isPhotoFile);
-    var notPhoto = arr.length - photos.length;
-    if (!photos.length) {
-      photoInfo.hidden = false;
-      photoInfo.textContent = 'JPEG·HEIC 사진을 찾지 못했어요' + (notPhoto ? ' — 사진 아님 ' + notPhoto + '장' : '');
-      toast('GPS 위치가 담긴 JPEG·HEIC 사진을 찾지 못했어요');
-      return;
-    }
-    if (photos.length > PHOTO_SCAN_LIMIT) photos = photos.slice(0, PHOTO_SCAN_LIMIT);
-    (async function () {
-      var total = photos.length, withGps = 0, withDate = 0, dup = 0, noExif = 0, noGps = 0, bad = 0, scanned = 0, thumbBack = 0;
-      var fresh = []; // 이번에 새로 추가된 GPS 사진 (최근 것만 File을 들고 있는다)
-      photoInfo.hidden = false;
-      photoInfo.textContent = '사진 스캔 중… 0 / ' + total + '장';
-      await nextFrame();
-      for (var i = 0; i < total; i++) {
-        var f = photos[i];
-        try {
-          // 파일 전체를 읽지 않는다 — JPEG는 맨 앞 64KB, HEIC/HEIF는 64KB 헤드 + (필요하면) meta와 Exif item만 슬라이스
-          var ex = window.ExifReader ? await window.ExifReader.parseFile(f) : null;
-          if (!ex) { noExif++; }
-          else {
-            if (ex.dateMs) withDate++;
-            if (ex.lat !== null && ex.lng !== null) {
-              var kind = photoKindOf(f) || 'jpeg';
-              var rec = { name: f.name || '사진', lat: ex.lat, lng: ex.lng, dateMs: ex.dateMs || null, size: f.size || 0, kind: kind };
-              var key = photoKeyOf(rec);
-              if (state.photoKeys[key]) {
-                dup++;
-                // v16: 캐시에서 복원된 사진 핀에 같은 파일을 다시 고르면 그 핀에 썸네일을 다시 연결한다
-                var ex = findPhotoByKey(key);
-                if (ex && ex.cached) {
-                  delete ex.cached;
-                  if (kind === 'jpeg' && !ex.url) { try { ex.url = URL.createObjectURL(f); } catch (e) {} }
-                  thumbBack++;
-                }
-              } else {
-                state.photoKeys[key] = 1;
-                rec.key = key;
-                state.photos.push(rec);
-                fresh.push(rec);
-                withGps++;
-                rec._file = f;
-                // 썸네일용 File 참조는 최근 MAX_PHOTO_THUMBS장만 유지
-                if (fresh.length > MAX_PHOTO_THUMBS) fresh[fresh.length - 1 - MAX_PHOTO_THUMBS]._file = null;
-              }
-            } else { noGps++; }
-          }
-        } catch (err) { bad++; }
-        scanned++;
-        if (scanned % 8 === 0 || scanned === total) {
-          photoInfo.textContent = '사진 스캔 중… ' + scanned.toLocaleString() + ' / ' + total.toLocaleString() + '장 · 새 위치 ' + withGps + '장';
-        }
-        if (i % 24 === 23) await nextFrame();
-      }
-      // 새 사진 중 최근 MAX_PHOTO_THUMBS장에만 ObjectURL 썸네일 부여 (JPEG만 — HEIC/HEIF/AVIF는 <img> 디코딩이 안 되는 경우가 많아 배지로 표시)
-      fresh.forEach(function (p) {
-        if (p._file && p.kind === 'jpeg') { try { p.url = URL.createObjectURL(p._file); } catch (e) {} }
-        p._file = null;
-      });
-      var withUrl = state.photos.filter(function (p) { return p.url; });
-      while (withUrl.length > MAX_PHOTO_THUMBS) {
-        var old = withUrl.shift();
-        try { URL.revokeObjectURL(old.url); } catch (e) {}
-        delete old.url;
-      }
-      renderPhotoMarkers();
-      updatePhotoExport();
-      if (withGps) persistPhotosCache(); // v16: 추가된 사진 위치 핀을 IndexedDB에 저장
-      photoInfo.hidden = false;
-      var msg = '사진 총 ' + state.photos.length.toLocaleString() + '장 (GPS) · 이번 스캔 ' + total.toLocaleString() + '장 중 새 위치 ' + withGps.toLocaleString() + '장';
-      if (dup) msg += ' · 중복 ' + dup.toLocaleString() + '장 건너뜀';
-      if (thumbBack) msg += ' · 캐시된 핀 썸네일 재연결 ' + thumbBack.toLocaleString() + '장';
-      if (noExif) msg += ' · EXIF 없음 ' + noExif.toLocaleString() + '장';
-      if (noGps) msg += ' · GPS 없음 ' + noGps.toLocaleString() + '장';
-      if (bad) msg += ' · 읽기 실패 ' + bad.toLocaleString() + '장';
-      if (notPhoto) msg += ' · 사진 아님 ' + notPhoto.toLocaleString() + '장';
-      msg += ' — 사진은 브라우저 밖으로 나가지 않아요.';
-      photoInfo.textContent = msg;
-      if (withGps) toast('사진 ' + withGps + '장의 위치를 지도에 올렸어요 (총 ' + state.photos.length + '장)');
-      else if (dup) toast('이미 올린 사진 ' + dup + '장은 건너뛰었어요');
-      else toast('GPS 위치가 담긴 JPEG·HEIC 사진을 찾지 못했어요');
-    })();
-  }
-
-  // 사진 위치 메타데이터만 photo-locations.json으로 내보내기 / 다시 불러오기
-  function exportPhotoLocations() {
-    if (!state.photos.length) { toast('저장할 사진 위치가 없어요'); return; }
-    var out = state.photos.map(function (p) {
-      return { t: p.dateMs || null, lat: Math.round(p.lat * 1e6) / 1e6, lng: Math.round(p.lng * 1e6) / 1e6, name: p.name || '' };
-    });
-    var blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
-    var a = document.createElement('a');
-    a.download = 'photo-locations.json';
-    a.href = URL.createObjectURL(blob);
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
-    toast('사진 위치 ' + out.length.toLocaleString() + '곳을 photo-locations.json으로 저장했어요');
-  }
-
-  function handlePhotoJsonFile(file) {
-    if (!file) return;
-    (async function () {
-      try {
-        var text = await readFileText(file);
-        var arr = JSON.parse(text);
-        if (!Array.isArray(arr)) throw new Error('배열 형식이 아니에요');
-        var added = 0, dup = 0, bad = 0;
-        arr.forEach(function (it) {
-          if (!it || typeof it !== 'object') { bad++; return; }
-          var lat = +it.lat, lng = +it.lng;
-          if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) { bad++; return; }
-          var t = it.t != null ? +it.t : (it.dateMs != null ? +it.dateMs : null);
-          var rec = {
-            name: typeof it.name === 'string' ? it.name.slice(0, 200) : '사진',
-            lat: lat, lng: lng, dateMs: (t != null && isFinite(t)) ? t : null, size: 0
-          };
-          var key = photoKeyOf(rec);
-          if (state.photoKeys[key]) { dup++; return; }
-          state.photoKeys[key] = 1;
-          rec.key = key;
-          state.photos.push(rec);
-          added++;
-        });
-        renderPhotoMarkers();
-        updatePhotoExport();
-        if (added) persistPhotosCache(); // v16: 불러온 사진 위치 핀도 IndexedDB에 저장
-        photoInfo.hidden = false;
-        photoInfo.textContent = '사진 위치 JSON 불러옴 · 새 위치 ' + added.toLocaleString() + '곳' + (dup ? ' · 중복 ' + dup.toLocaleString() + '곳 건너뜀' : '') + (bad ? ' · 잘못된 항목 ' + bad.toLocaleString() + '개' : '') + ' — 사진 총 ' + state.photos.length.toLocaleString() + '곳';
-        toast('사진 위치 ' + added.toLocaleString() + '곳을 불러왔어요');
-      } catch (err) {
-        if (window.console) console.warn('photo-locations import failed', err);
-        photoInfo.hidden = false;
-        photoInfo.textContent = '⚠ photo-locations.json을 읽지 못했어요 (' + (err && err.message ? String(err.message).slice(0, 60) : '오류') + ')';
-        toast('사진 위치 JSON을 읽지 못했어요');
-      }
-    })();
-  }
-
-  // =====================================================================
-  // PNG export
-  // =====================================================================
+  // ---------- 공유 카드 공통 헬퍼 ----------
   function roundRect(ctx, x, y, w, h, r) {
     ctx.beginPath();
     ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
     ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
-  }
-
-  function drawShareOverlay(x, W, H) {
-    var d = new Date(state.t);
-    var dateStr = d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + WD[d.getDay()] + '요일';
-    var sub = '누적 ' + fmtKm(state.kmNow) + ' km';
-    if (state.data) sub += ' · 활동 ' + state.data.activities.length + '건 · 방문지 ' + state.data.clusterCount + '곳';
-    // 상단 좌측 카드
-    var bw = Math.min(W - 24, 360), bh = 86;
-    x.save();
-    roundRect(x, 12, 12, bw, bh, 14);
-    x.fillStyle = 'rgba(10,15,24,.82)'; x.fill();
-    x.lineWidth = 1; x.strokeStyle = 'rgba(255,255,255,.14)'; x.stroke();
-    x.fillStyle = '#FFD166'; x.font = '800 13px ' + FONT; x.textBaseline = 'alphabetic';
-    x.fillText('TIMELINE MAP', 28, 36);
-    x.fillStyle = '#F3F7FC'; x.font = '800 21px ' + FONT;
-    x.fillText(dateStr, 28, 62);
-    x.fillStyle = '#9fb0c5'; x.font = '600 12px ' + FONT;
-    x.fillText(sub, 28, 82);
-    // 하단 우측 워터마크
-    var wm = '브라우저에서만 처리 · 서버 전송 없음';
-    x.font = '600 11px ' + FONT;
-    var tw = x.measureText(wm).width;
-    roundRect(x, W - tw - 32, H - 34, tw + 20, 24, 8);
-    x.fillStyle = 'rgba(10,15,24,.72)'; x.fill();
-    x.fillStyle = '#9fb0c5'; x.fillText(wm, W - tw - 22, H - 18);
-    x.restore();
-  }
-
-  function exportPng() {
-    if (!state.data || !map) return;
-    var el = $('map');
-    var rect = el.getBoundingClientRect();
-    var W = Math.round(rect.width), H = Math.round(rect.height);
-    if (W < 10 || H < 10) return;
-    var dpr = Math.min(2, window.devicePixelRatio || 1);
-    var c = document.createElement('canvas');
-    c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
-    var x = c.getContext('2d');
-    x.scale(dpr, dpr);
-    x.fillStyle = '#0a1220'; x.fillRect(0, 0, W, H);
-    var tiles = el.querySelectorAll('.leaflet-tile');
-    for (var i = 0; i < tiles.length; i++) {
-      var img = tiles[i];
-      if (!img.complete || !img.naturalWidth) continue;
-      var r = img.getBoundingClientRect();
-      if (r.right < rect.left || r.left > rect.right || r.bottom < rect.top || r.top > rect.bottom) continue;
-      try { x.drawImage(img, r.left - rect.left, r.top - rect.top, r.width, r.height); } catch (e) { /* skip */ }
-    }
-    try { x.drawImage(canvas, 0, 0, W, H); } catch (e) { /* skip */ }
-    drawShareOverlay(x, W, H);
-    var d = new Date(state.t);
-    var name = 'timeline-map-' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '.png';
-    try {
-      c.toBlob(function (blob) {
-        if (!blob) { toast('이미지 저장에 실패했어요'); return; }
-        var a = document.createElement('a');
-        a.download = name;
-        a.href = URL.createObjectURL(blob);
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
-        toast('현재 화면을 PNG로 저장했어요 (' + name + ')');
-      }, 'image/png');
-    } catch (err) {
-      toast('배경 지도 보안 정책 때문에 PNG를 만들 수 없어요');
-    }
   }
 
 
@@ -3163,34 +3028,55 @@
   var SHARE_MAP_RECT = { x: 56, y: 348, w: 968, h: 928 };
   var SHARE_STATS_Y = 1314, SHARE_STATS_H = 224;
   var SHARE_TOP_Y = 1570, SHARE_TOP_H = 250;
-  var REEL_MS = 15000, REEL_PLAY_MS = 11000, REEL_ZOOM_MS = 13000, REEL_FPS = 30;
+  // v25: 1080×1920·30fps·VP9(8Mbps)는 휴대폰에서 인코딩이 밀려 영상이 6.8초·10.9초에서 잘렸다.
+  //  → 720×1280(픽셀 2.25배 감소, 릴스/스토리 표준 720p) · 24fps · 2.5Mbps + captureStream(0)/requestFrame
+  //    수동 프레임 공급(초당 24장 이상 인코더에 밀어 넣지 않음)으로 바꿔 실시간 인코딩 여유를 크게 늘렸다.
+  var REEL_W = 720, REEL_H = 1280;
+  var REEL_SCALE = REEL_W / SHARE_W; // 1080×1920 논리 좌표 → 720×1280 실제 릴스 캔버스 배율
+  var REEL_MS = 15000, REEL_PLAY_MS = 11000, REEL_ZOOM_MS = 13000, REEL_FPS = 24;
   // v23: WebM 우선 → 최후에 MP4. Android Chrome은 video/mp4;codecs=avc1을
   // '지원'한다고 보고하면서도 stop()/onstop이 지연·누락되거나 잘린/0바이트 파일을 내는 사례가 있어
   // WebM을 먼저 쓰고, 실패하면 다음 후보로 자동 폴백한다(WebM 미지원 iOS Safari는 자동으로 MP4 선택).
   // v24: VP8을 첫 후보로 두는 실험은 1080×1920에서 인코더가 실시간을 못 따라가(약 3fps) 오히려 꼬리가 잘렸다.
-  // v23처럼 VP9을 첫 후보로 유지한다(제보된 안드로이드 폰에서도 29fps로 정상 인코딩됨).
+  // v25: 720p24·2.5Mbps로 부하가 2.8배 줄어 VP9을 첫 후보로 유지한다(실측: 헤드리스 4×/6× 스로틀·실데이터 끝까지 15초).
   var REEL_MIMES = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4;codecs=avc1', 'video/mp4'];
-  var REEL_VIDEO_BPS = 8000000;
+  var REEL_VIDEO_BPS = 2500000;     // v25: 8Mbps → 2.5Mbps (720×1280·24fps에 충분)
+  var REEL_FRAME_MS = 1000 / REEL_FPS; // 41.67ms — 프레임 최소 간격(수동 requestFrame 공급 간격)
   var REEL_TIMESLICE_MS = 250;      // 250ms마다 청크 수집 — stop()이 안 와도 조각이 남는다
-  var REEL_SAFETY_MS = 800;         // 15초 도달 후 이 시간이 지나면 무조건 stop() (타이머가 밀려도)
+  var REEL_DRAIN_MS = 450;          // v25: 마지막(15.0초) 프레임 뒤 인코더가 삼킬 시간(≥300ms) 후 requestData()→stop()
+  var REEL_MAX_WALL_MS = 45000;     // v25: 최후 비상 타이머(15.8초 → 45초). 정상 종료는 애니메이션 15.0초 도달이 결정
+  var REEL_STALL_GAP_MS = 2500;     // v25: 프레임 사이 2.5초 이상 공백(화면 꺼짐·정지)이면 그 시도는 버리고 처음부터 다시
+  var REEL_MAX_RESTARTS = 3;        // v25: 화면 가림/정지로 인한 자동 재시작 최대 횟수
   var REEL_STOP_WATCHDOG_MS = 2500; // stop() 후 이 시간 안에 onstop이 안 오면 requestData()
   var REEL_STOP_HARD_MS = 1800;     // requestData() 후에도 onstop이 없으면 남은 청크로 강제 완료/폴백
   var REEL_TRUNC_MS = 800;          // v24: 실제 녹화 길이가 15초보다 이만큼 이상 짧으면 '중간에 끊김'으로 판정
   var REEL_MAX_AUTO_RETRY = 1;      // v24: 끊김 감지 시 자동 재녹화 횟수
+  // v25: 릴스 팔로우 카메라도 본편과 같은 임계 감쇠 스프링(위치+속도) — 뚝뚝 끊기는 클램프/스냅 제거
+  var REEL_CAM_SMOOTH_S = 0.35, REEL_CAM_SOFT_FRAC = 0.20, REEL_CAM_SOFT_GAIN = 0.35, REEL_CAM_MAX_STEP = 120; // 논리 px(1080 기준) 상태
 
   var shareState = {
     open: false, key: '', model: null, blob: null, url: '', canvas: null, cardKey: '',
     usedTiles: false, tileCount: 0, blobBytes: 0, mime: 'image/png', genMs: 0, busy: false, seq: 0, reelPreview: false
   };
   var shareTileBg = { key: '', canvas: null, usedTiles: false, tileCount: 0 };
+  // v25: 공유 페인트는 1080×1920 논리 좌표로 그린다. 릴스 캔버스는 720×1280(REEL_SCALE=2/3)이라
+  //  절대 setTransform을 쓰는 지도 패널/격자만 이 배율을 곱해 실제 캔버스에 그대로 맞춘다(카드=1).
+  var sharePaintBase = 1;
+  function shareSetTransform(ctx, k, tx, ty) {
+    var bs = sharePaintBase || 1;
+    ctx.setTransform(k * bs, 0, 0, k * bs, tx * bs, ty * bs);
+  }
   var reel = {
     status: 'idle', progress: 0, blob: null, url: '', mime: '', type: '', ext: 'webm', size: 0,
     cancel: false, timer: 0, rec: null, stream: null, frames: 0, startedAt: 0, error: '', chunks: [], rs: null,
     // v23: 후보 코덱 순회·폴백·워치독·Wake Lock 추적
     stage: '', candidates: [], attemptIdx: -1, attempt: null, attempts: [], wakeLock: null,
     stopTimer: 0, hardTimer: 0, safetyTimer: 0, retryTimer: 0, model: null, canvas: null, ctx: null, assets: null,
-    // v24: 실제 녹화 길이 실측·끊김 여부·화면 가림 일시정지 횟수
-    actualMs: 0, truncated: false, pauseCount: 0, truncRetries: 0
+    // v24: 실제 녹화 길이 실측·끊김 여부
+    actualMs: 0, truncated: false, truncRetries: 0,
+    // v25: 종료 사유·진단(벽시계/그린 프레임/요청 프레임/캡처 방식/재시작 횟수)
+    stopReason: '', wallMs: 0, drawnFrames: 0, requestedFrames: 0, captureMode: '',
+    hiddenAborts: 0, stallAborts: 0, restarting: false, restartTimer: 0, stopWatch: 0, dataTimer: 0
   };
 
   function fmtYmdDot(ms) { var d = new Date(ms); return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()); }
@@ -3265,7 +3151,7 @@
     var lastAct = acts.length ? acts[acts.length - 1] : null;
     var end = lastAct ? lastAct.pts[lastAct.pts.length - 1] : null;
     return {
-      key: [state.source, state.fileBytes, state.period.mode, state.period.month || '', state.period.day || '', t0, t1,
+      key: [state.source, state.fileBytes, state.period.mode, state.period.year || '', state.period.month || '', state.period.day || '', t0, t1,
         JSON.stringify(state.hidden), state.homeExcluded ? 1 : 0, Object.keys(state.manualHomes).sort().join(','), tileStyle].join('|'),
       title: title, period: period, t0: t0, t1: t1, year: y0 === y1 ? String(y0) : (y0 + '–' + y1),
       km: ps.km, kmText: fmtKm(ps.km), recDays: ps.recDays, moveCount: ps.actCount, moveCountText: ps.actCount.toLocaleString('en-US'),
@@ -3476,7 +3362,7 @@
     var mx0 = (rect.x - bx) / denom, mx1 = (rect.x + rect.w - bx) / denom;
     var my0 = (rect.y - by) / denom, my1 = (rect.y + rect.h - by) / denom;
     ctx.save();
-    ctx.setTransform(cam.k, 0, 0, cam.k, tx, ty);
+    shareSetTransform(ctx, cam.k, tx, ty);
     ctx.strokeStyle = 'rgba(255,255,255,' + alpha + ')';
     ctx.lineWidth = 1.5 / cam.k;
     ctx.beginPath();
@@ -3647,7 +3533,7 @@
     drawShareGraticule(ctx, model, cam, tx, ty, rect, hasTiles ? 0.04 : 0.075);
     if (hasTiles) {
       ctx.save();
-      ctx.setTransform(cam.k, 0, 0, cam.k, tx, ty);
+      shareSetTransform(ctx, cam.k, tx, ty);
       ctx.imageSmoothingEnabled = true;
       try { ctx.imageSmoothingQuality = 'high'; } catch (e) {}
       ctx.globalAlpha = 0.96;
@@ -3659,7 +3545,7 @@
     }
     // 경로
     ctx.save();
-    ctx.setTransform(cam.k, 0, 0, cam.k, tx, ty);
+    shareSetTransform(ctx, cam.k, tx, ty);
     if (o.reelDrawer) {
       strokeSharePaths(ctx, o.reelDrawer.paths, cam.k, o.dense);
       if (o.reelCursor && o.reelCursor.partialPath) {
@@ -3760,6 +3646,7 @@
 
   function paintShareCard(ctx, model, assetCanvas) {
     ctx.save();
+    sharePaintBase = 1;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, SHARE_W, SHARE_H);
@@ -4050,7 +3937,9 @@
     var rs = reel.rs;
     var rect = SHARE_MAP_RECT;
     var rcx = rect.x + rect.w / 2, rcy = rect.y + rect.h / 2;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // v25: 720×1280 실제 캔버스 — 1080×1920 논리 좌표를 REEL_SCALE(2/3) 배율로 그린다
+    sharePaintBase = REEL_SCALE;
+    ctx.setTransform(REEL_SCALE, 0, 0, REEL_SCALE, 0, 0);
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, SHARE_W, SHARE_H);
     var dense = model.fitActs.length > 260;
@@ -4062,18 +3951,12 @@
       while (rs.trail.length && tMs - rs.trail[0].t > 850) rs.trail.shift();
       if (rs.trail.length > 48) rs.trail.splice(0, rs.trail.length - 48);
       var FOLLOW_K = 2.15;
-      if (!rs.camInit) { rs.cam = { k: FOLLOW_K, cx: cur.x, cy: cur.y }; rs.camInit = true; }
+      // v25: 본편과 같은 임계 감쇠 스프링(위치 cx,cy + 속도 vx,vy) — 하드 클램프 벽·지수 이징 제거
+      if (!rs.camInit) { rs.cam = { k: FOLLOW_K, cx: cur.x, cy: cur.y, vx: 0, vy: 0 }; rs.camInit = true; }
       var dt = rs.dt || 33;
-      var alpha = 1 - Math.exp(-dt / 360);
       rs.cam.k = FOLLOW_K;
-      rs.cam.cx += (cur.x - rs.cam.cx) * alpha;
-      rs.cam.cy += (cur.y - rs.cam.cy) * alpha;
-      var dxs = rs.cam.k * (cur.x - rs.cam.cx), dys = rs.cam.k * (cur.y - rs.cam.cy);
-      var dd = Math.sqrt(dxs * dxs + dys * dys), maxOff = Math.min(rect.w, rect.h) * 0.20;
-      if (dd > maxOff) {
-        rs.cam.cx = cur.x - (dxs / rs.cam.k) * (maxOff / dd);
-        rs.cam.cy = cur.y - (dys / rs.cam.k) * (maxOff / dd);
-      }
+      var rMinDim = Math.min(rect.w, rect.h);
+      followSpring(rs.cam, cur.x, cur.y, dt / 1000, REEL_CAM_SMOOTH_S, rMinDim * REEL_CAM_SOFT_FRAC, REEL_CAM_SOFT_GAIN, REEL_CAM_MAX_STEP);
       paintShareBase(ctx);
       paintShareHeader(ctx, model);
       paintShareMapPanel(ctx, model, assets, {
@@ -4162,7 +4045,7 @@
       btnReel.textContent = '🎬 15초 릴스';
       if (reelNoteEl) {
         reelNoteEl.hidden = false;
-        reelNoteEl.textContent = supported ? '15초 · 1080×1920 · 30fps · 브라우저 안에서만 생성 · 다른 앱으로 전환해도 이어서 녹화'
+        reelNoteEl.textContent = supported ? '15초 · 720×1280 · 24fps · 브라우저 안에서만 생성 · 화면이 가려지면 돌아와서 처음부터 다시 녹화'
           : '이 브라우저는 영상 녹화(MediaRecorder)를 지원하지 않아요';
       }
     }
@@ -4189,13 +4072,16 @@
     if (shareImgEl && shareState.url) { shareImgEl.src = shareState.url; shareImgEl.hidden = false; }
   }
 
-  // ---------- v23: 타이머·스트림·Wake Lock ----------
+  // ---------- v23/v25: 타이머·스트림·Wake Lock ----------
   function clearReelAttemptTimers() {
     clearTimeout(reel.timer); reel.timer = 0;
     clearTimeout(reel.stopTimer); reel.stopTimer = 0;
     clearTimeout(reel.hardTimer); reel.hardTimer = 0;
     clearTimeout(reel.safetyTimer); reel.safetyTimer = 0;
     clearTimeout(reel.retryTimer); reel.retryTimer = 0;
+    clearTimeout(reel.stopWatch); reel.stopWatch = 0;
+    clearTimeout(reel.dataTimer); reel.dataTimer = 0;
+    clearTimeout(reel.restartTimer); reel.restartTimer = 0;
   }
   function stopReelStream(stream) {
     if (!stream) return;
@@ -4214,71 +4100,81 @@
     if (reel.wakeLock) { try { reel.wakeLock.release(); } catch (e) {} reel.wakeLock = null; }
   }
 
-  // ---------- v24: 화면 가림(다른 앱 전환·화면 꺼짐) 대응 ----------
-  // 원인: v23까지는 녹화 중 페이지가 hidden이 되면 타이머가 멈추고 canvas.captureStream이
-  // 프레임을 더 내보내지 않아 영상이 그 지점(제보 파일은 6.16초)에서 끝났는데, EBML Duration을
-  // 무조건 15000ms로 패치해 플레이어에는 '15초'로 뜨고 중간에 멈추는 것처럼 보였다.
-  // 수정: hidden이 되는 순간 MediaRecorder.pause() + 애니메이션 시계 정지(일시정지 시간은
-  // 녹화 타임라인에서 제외됨), 다시 보이면 resume()하고 멈춘 지점부터 이어서 녹화한다.
+  // ---------- v25: 화면 가림(다른 앱 전환·화면 꺼짐) 대응 — 일시정지 대신 '버리고 처음부터 다시' ----------
+  // v24는 hidden에서 MediaRecorder.pause()→resume()으로 이어 녹화했는데, 실제 안드로이드 크롬에서
+  // 녹화가 6.8초·10.9초에서 끝나는 신고가 왔다(canvas.captureStream은 hidden 순간부터 새 프레임을
+  // 내보내지 않고, pause/resume을 거쳐도 재개된 타임라인이 신뢰할 수 없다).
+  // v25는 화면이 가려지거나 2.5초 이상 프레임이 끊기면 그 시도를 버리고, 화면이 돌아왔을 때
+  // 새 MediaRecorder·새 스트림으로 처음부터 다시 녹화한다 → 항상 깨끗한 15.0초 타임라인.
   function armReelSafety(att) {
+    // v25: 15.8초 벽시계 조기 종료 금지. 정상 종료는 애니메이션이 15.0초 엔드카드까지 그린 뒤(step이 tMs>=REEL_MS)
+    //  스스로 결정한다. 이 타이머는 45초 동안 아무 일도 없을 때만 쓰는 최후 비상 장치다.
     clearTimeout(reel.safetyTimer); reel.safetyTimer = 0;
-    var elapsed = performance.now() - att.startedAt;
-    var rem = Math.max(0, REEL_MS - elapsed) + REEL_SAFETY_MS;
     reel.safetyTimer = setTimeout(function () {
       if (att.closed || att.stopRequested) return;
       if (reel.status !== 'recording' || reel.attempt !== att) return;
-      reel.progress = 1; updateReelProgress(1);
-      requestStopReel(att);
-    }, rem);
+      if (window.console) console.warn('[timeline-map] reel safety timer (45s) fired:', att.mime, 'lastTMs', Math.round(att.lastTMs || 0));
+      if (reelIsHidden()) { abortReelAttempt(att, 'hidden', 0); return; }
+      requestStopReel(att, 'safety-timeout-45s');
+    }, REEL_MAX_WALL_MS);
   }
   function reelIsHidden() {
     try { return !!(document.hidden || document.visibilityState === 'hidden'); } catch (e) { return false; }
   }
-  function pauseReelByHidden(att) {
-    if (!att || att.closed || att.stopRequested || att.pausedAt) return;
-    if (reel.status !== 'recording' || reel.attempt !== att) return;
-    att.pausedAt = performance.now();
-    clearTimeout(reel.timer); reel.timer = 0;
-    clearTimeout(reel.safetyTimer); reel.safetyTimer = 0;
-    try { if (att.rec && att.rec.state === 'recording' && att.rec.pause) att.rec.pause(); } catch (e) {}
-    reel.pauseCount = (reel.pauseCount || 0) + 1;
-    setReelStage('화면이 가려져 잠시 멈춤 — 돌아오면 이어서 녹화합니다');
+  // 이번 시도를 버리고(청크 폐기) 화면이 보이면/지금 바로 처음부터 다시 녹화한다.
+  function abortReelAttempt(att, reason, gapMs) {
+    if (!att || att.closed) return;
+    att.closed = true; att.aborted = true;
+    clearReelAttemptTimers();
+    stopReelStream(att.stream);
+    try { if (att.rec && att.rec.state !== 'inactive') att.rec.stop(); } catch (e) {}
+    if (reel.attempt === att) reel.attempt = null;
+    if (reel.cancel || reel.status !== 'recording') return;
+    if (reason === 'hidden') reel.hiddenAborts = (reel.hiddenAborts || 0) + 1;
+    else reel.stallAborts = (reel.stallAborts || 0) + 1;
+    if (window.console) console.warn('[timeline-map] reel attempt aborted:', reason, gapMs ? Math.round(gapMs) + 'ms' : '', 'at', Math.round(att.lastTMs || 0), 'ms of', att.mime);
+    if ((reel.hiddenAborts + reel.stallAborts) > REEL_MAX_RESTARTS) {
+      reelAllFailed(reason === 'hidden' ? '화면이 자꾸 가려져 녹화를 끝내지 못했어요 — 화면을 켜 둔 채로 다시 시도해 주세요'
+        : '기기 부하로 녹화가 자꾸 멈춰요 — 잠시 후 다시 시도해 주세요');
+      return;
+    }
+    reel.progress = 0; if (reelBarFillEl) reelBarFillEl.style.width = '0%';
+    if (reelIsHidden()) {
+      reel.restarting = true;
+      setReelStage('화면이 가려져 녹화를 멈췄어요 — 돌아오면 처음부터 다시 녹화합니다');
+      setReelNotice('화면이 가려져 이번 녹화는 취소했어요 — 돌아오면 처음부터 다시 녹화합니다', 'warn');
+    } else {
+      reel.restarting = true;
+      var atSec = fmtReelSec(att.lastTMs || 0);
+      setReelStage('처음부터 다시 녹화 중…');
+      setReelNotice('녹화가 ' + atSec + '에서 멈춰(' + (reason === 'hidden' ? '화면 가림' : '프레임 정지') + ') 처음부터 다시 녹화합니다', 'warn');
+      reel.restartTimer = setTimeout(function () {
+        if (reel.status === 'recording' && !reel.cancel) startReelAttempt(att.idx);
+      }, 180);
+    }
   }
-  function resumeReelByHidden(att) {
-    if (!att || att.closed || !att.pausedAt) return;
-    if (reel.status !== 'recording' || reel.attempt !== att) return;
-    var now = performance.now();
-    var gap = now - att.pausedAt;
-    att.pausedAt = 0;
-    att.pausedTotal = (att.pausedTotal || 0) + gap;
-    att.startedAt += gap; // 멈춰 있던 시간만큼 애니메이션 시계를 뒤로 민다 → 끊긴 지점부터 계속
-    att.lastFrame = now;
-    try { if (att.rec && att.rec.state === 'paused' && att.rec.resume) att.rec.resume(); } catch (e) {}
-    acquireReelWakeLock();
-    if (att.stopRequested) return;
-    var tMs = Math.max(0, Math.min(REEL_MS, now - att.startedAt));
-    try { drawReelAt(reel.ctx, reel.model, reel.assets, tMs); } catch (e2) { if (window.console) console.warn('reel resume frame', e2); }
-    att.lastTMs = Math.max(att.lastTMs || 0, tMs);
-    reel.frames++; att.frames++;
-    reel.progress = Math.min(1, tMs / REEL_MS);
-    updateReelProgress(reel.progress);
-    if (tMs >= REEL_MS) { requestStopReel(att); return; }
-    armReelSafety(att);
-    if (att.step) reel.timer = setTimeout(att.step, 30);
+  function resumeReelAfterHidden() {
+    if (reel.status !== 'recording' || !reel.restarting || reel.cancel) return;
+    if (reelIsHidden()) return;
+    var idx = reel.attemptIdx >= 0 ? reel.attemptIdx : 0;
+    setReelStage('처음부터 다시 녹화 중…');
+    startReelAttempt(idx);
   }
   function onReelVisibilityChange() {
-    var att = reel.attempt;
-    if (!att || att.closed || reel.cancel || att.stopRequested) return;
     if (reel.status !== 'recording') return;
-    if (reelIsHidden()) pauseReelByHidden(att);
-    else resumeReelByHidden(att);
+    if (reelIsHidden()) {
+      var att = reel.attempt;
+      if (att && !att.closed && !att.stopRequested) abortReelAttempt(att, 'hidden', 0);
+      return;
+    }
+    resumeReelAfterHidden();
   }
 
   function resetReelForOpen() {
     if (reel.status === 'recording') cancelReel(true);
     clearReelAttemptTimers();
     releaseReelWakeLock();
-    reel.cancel = false;
+    reel.cancel = false; reel.restarting = false;
     clearReelPreview();
     reel.status = 'idle'; reel.progress = 0; reel.error = ''; reel.attempt = null; reel.attempts = []; reel.stage = '';
     setReelNotice('');
@@ -4299,13 +4195,16 @@
       : Promise.resolve();
     waitImage.then(function () {
       if (reel.status === 'recording') return;
-      var canvas = document.createElement('canvas'); canvas.width = SHARE_W; canvas.height = SHARE_H;
+      // v25: 릴스 캔버스는 720×1280 (논리 좌표 1080×1920을 REEL_SCALE=2/3 배율로 그린다)
+      var canvas = document.createElement('canvas'); canvas.width = REEL_W; canvas.height = REEL_H;
       var ctx = canvas.getContext('2d');
       var assets = { tileBg: (shareTileBg && shareTileBg.key === model.key) ? shareTileBg.canvas : null, cardCanvas: shareState.canvas };
       reel.model = model; reel.canvas = canvas; reel.ctx = ctx; reel.assets = assets;
       reel.candidates = cands; reel.attemptIdx = -1; reel.attempts = []; reel.attempt = null;
       reel.cancel = false; reel.error = ''; reel.frames = 0; reel.chunks = [];
-      reel.actualMs = 0; reel.truncated = false; reel.pauseCount = 0; reel.truncRetries = 0;
+      reel.actualMs = 0; reel.truncated = false; reel.truncRetries = 0;
+      reel.stopReason = ''; reel.wallMs = 0; reel.drawnFrames = 0; reel.requestedFrames = 0; reel.captureMode = '';
+      reel.hiddenAborts = 0; reel.stallAborts = 0; reel.restarting = false;
       clearReelAttemptTimers();
       setReelNotice('');
       startReelAttempt(0);
@@ -4322,9 +4221,15 @@
     var mime = reel.candidates[idx];
     if (!mime) { reelAllFailed('사용할 수 있는 영상 코덱이 없어요'); return; }
     var model = reel.model, canvas = reel.canvas, ctx = reel.ctx, assets = reel.assets;
-    var stream = null, rec = null;
+    var stream = null, rec = null, manual = false, vtrack = null;
     try {
-      stream = canvas.captureStream(REEL_FPS);
+      // v25: captureStream(0) + track.requestFrame() 수동 프레임 공급(Chrome·Firefox).
+      //  브라우저가 30fps로 알아서 밀어 넣는 대신, 그린 프레임만 24fps 간격으로 정확히 1장씩 넘겨
+      //  저사양 폰에서도 인코더 큐가 무한정 쌓이지 않는다. requestFrame이 없으면 captureStream(24) 폴백.
+      stream = canvas.captureStream(0);
+      vtrack = (stream.getVideoTracks && stream.getVideoTracks()[0]) || null;
+      if (vtrack && typeof vtrack.requestFrame === 'function') manual = true;
+      else { stopReelStream(stream); stream = null; vtrack = null; stream = canvas.captureStream(REEL_FPS); vtrack = (stream.getVideoTracks && stream.getVideoTracks()[0]) || null; }
       rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: REEL_VIDEO_BPS });
     } catch (e) {
       stopReelStream(stream);
@@ -4336,14 +4241,17 @@
       idx: idx, mime: mime, type: reelTypeForMime(mime), ext: reelExtForMime(mime),
       rec: rec, stream: stream, chunks: [], bytes: 0, frames: 0,
       closed: false, stopRequested: false, startedAt: 0, stopAt: 0,
-      // v24: 화면 가림 일시정지·마지막으로 그린 애니메이션 시각
-      pausedAt: 0, pausedTotal: 0, lastTMs: 0, lastFrame: 0, step: null
+      // v25: 캡처 방식·프레임 계수·종료 사유·벽시계 진단
+      manualTrack: manual ? vtrack : null, captureMode: manual ? 'requestFrame' : 'auto',
+      drawnFrames: 0, requestedFrames: 0, stopReason: '', wallMs: 0,
+      lastTMs: 0, lastFrame: 0, lastTick: 0, step: null, aborted: false
     };
     reel.attempt = att; reel.attemptIdx = idx; reel.rec = rec; reel.stream = stream;
     reel.mime = mime; reel.type = att.type; reel.ext = att.ext; reel.chunks = att.chunks;
-    reel.status = 'recording'; reel.progress = 0; reel.frames = 0; reel.error = '';
-    reel.rs = { drawer: { doneIdx: 0, paths: {}, km: 0 }, cam: null, camInit: false, dt: 33, trail: [] };
-    if (idx > 0) setReelNotice(reelMimeLabel(mime) + '로 다시 시도 중…', 'warn');
+    reel.status = 'recording'; reel.progress = 0; reel.frames = 0; reel.error = ''; reel.restarting = false;
+    reel.stopReason = ''; reel.wallMs = 0; reel.drawnFrames = 0; reel.requestedFrames = 0; reel.captureMode = att.captureMode;
+    reel.rs = { drawer: { doneIdx: 0, paths: {}, km: 0 }, cam: null, camInit: false, dt: 1000 / REEL_FPS, trail: [] };
+    if (idx > 0 || (reel.hiddenAborts + reel.stallAborts) > 0) setReelNotice(reelMimeLabel(mime) + '로 녹화 중…', 'warn');
     else setReelNotice('');
     updateReelProgress(0);
     updateReelUi('recording');
@@ -4359,6 +4267,16 @@
       } catch (e1) {}
       reelAttemptFailed(att, reason);
     };
+    if (vtrack) {
+      try {
+        vtrack.onended = function () {
+          if (!att.closed && !att.stopRequested && reel.status === 'recording' && reel.attempt === att) {
+            if (window.console) console.warn('[timeline-map] reel video track ended unexpectedly');
+            abortReelAttempt(att, 'stall', 0);
+          }
+        };
+      } catch (e0) {}
+    }
     try { rec.start(REEL_TIMESLICE_MS); }
     catch (e2) {
       reelAttemptFailed(att, '녹화 시작 실패: ' + String(e2 && e2.message || e2));
@@ -4366,39 +4284,78 @@
     }
     acquireReelWakeLock();
 
+    function pushFrame() {
+      if (!att.manualTrack) return;
+      try { att.manualTrack.requestFrame(); att.requestedFrames++; reel.requestedFrames++; } catch (e5) {}
+    }
+
     var started = performance.now();
     att.startedAt = started; reel.startedAt = started;
-    att.lastFrame = started; att.lastTMs = 0;
-    try { drawReelAt(ctx, model, assets, 0); } catch (e3) { if (window.console) console.warn('reel frame 0', e3); }
+    att.lastFrame = started; att.lastTick = started; att.lastTMs = 0;
+    try { drawReelAt(ctx, model, assets, 0); att.drawnFrames++; reel.drawnFrames++; } catch (e3) { if (window.console) console.warn('reel frame 0', e3); }
+    pushFrame();
 
-    // 절대 안전 타이머: step 타이머가 스로틀·긴 프레임으로 밀려도 15초(+0.8초)에 무조건 stop()
+    // 최후 비상 타이머(45초) — 정상 종료는 아래 step이 애니메이션 15.0초를 실제로 그린 뒤 결정한다
     armReelSafety(att);
 
     function step() {
       if (reel.cancel || reel.status !== 'recording' || reel.attempt !== att || att.closed) return;
-      if (att.stopRequested || att.pausedAt) return;
-      // 화면이 가려졌으면 visibilitychange가 늦게 와도 여기서 즉시 일시정지한다
-      if (reelIsHidden()) { pauseReelByHidden(att); return; }
+      if (att.stopRequested) return;
+      // 화면이 가려졌으면 visibilitychange가 늦게 와도 여기서 즉시 버리고 다시 시작한다
+      if (reelIsHidden()) { abortReelAttempt(att, 'hidden', 0); return; }
       var now = performance.now();
+      // v25: 직전 프레임과 2.5초 이상 공백(화면 꺼짐·메인 스레드 정지)이면 그 구간은 녹화에 없다 → 이번 시도 폐기
+      if (att.lastTick && (now - att.lastTick) > REEL_STALL_GAP_MS) {
+        abortReelAttempt(att, 'stall', now - att.lastTick);
+        return;
+      }
+      att.lastTick = now;
       var tMs = Math.min(REEL_MS, Math.max(0, now - att.startedAt));
-      var dt = Math.max(8, Math.min(80, now - att.lastFrame)); att.lastFrame = now;
+      var dt = Math.max(8, Math.min(120, now - att.lastFrame)); att.lastFrame = now;
       reel.rs.dt = dt;
       try { drawReelAt(ctx, model, assets, tMs); } catch (e4) { if (window.console) console.warn('reel frame', e4); }
+      att.drawnFrames++; reel.drawnFrames++;
+      pushFrame();
       reel.frames++; att.frames++;
       att.lastTMs = tMs;
       reel.progress = Math.min(1, tMs / REEL_MS);
       updateReelProgress(reel.progress);
-      if (tMs >= REEL_MS) { requestStopReel(att); return; }
-      reel.timer = setTimeout(step, 30);
+      // v25: 벽시계가 아니라 '애니메이션이 15.0초 엔드카드까지 실제로 그렸는가'로 종료한다
+      if (tMs >= REEL_MS) { finishReelAnimation(att, 'anim-complete'); return; }
+      // 24fps 간격 유지 — 그리기+인코딩이 이보다 오래 걸리면 쉽게 다음 프레임으로(실시간 유지)
+      var wait = Math.max(0, REEL_FRAME_MS - (performance.now() - now));
+      reel.timer = setTimeout(step, wait);
     }
     att.step = step;
-    reel.timer = setTimeout(step, 30);
+    reel.timer = setTimeout(step, REEL_FRAME_MS);
   }
 
-  // 15초 도달: 마지막 프레임이 스트림에 실리도록 160ms 뒤 stop()을 호출하고 감시 타이머를 건다.
-  function requestStopReel(att) {
+  // v25: 애니메이션 15.0초 완료 — 엔드카드 프레임을 한 번 더 그려 스트림에 요청하고,
+  //  REEL_DRAIN_MS(450ms) 동안 인코더가 남은 프레임을 삼키게 둔 뒤 requestData()→stop()한다.
+  function finishReelAnimation(att, reason) {
     if (!att || att.closed || att.stopRequested) return;
     att.stopRequested = true;
+    att.stopReason = reason || 'anim-complete';
+    att.stopAt = performance.now();
+    att.wallMs = Math.round(att.stopAt - att.startedAt);
+    clearTimeout(reel.timer); reel.timer = 0;
+    clearTimeout(reel.safetyTimer); reel.safetyTimer = 0;
+    try {
+      drawReelAt(reel.ctx, reel.model, reel.assets, REEL_MS);
+      att.drawnFrames++; reel.drawnFrames++;
+      if (att.manualTrack) { try { att.manualTrack.requestFrame(); att.requestedFrames++; reel.requestedFrames++; } catch (e5) {} }
+    } catch (e) { if (window.console) console.warn('reel final frame', e); }
+    reel.progress = 1; updateReelProgress(1);
+    reel.stopTimer = setTimeout(function () { doStopReel(att); }, REEL_DRAIN_MS);
+  }
+
+  // 강제 종료(테스트 stopNow · 45초 비상 타이머): 160ms 뒤 stop()을 호출하고 감시 타이머를 건다.
+  function requestStopReel(att, reason) {
+    if (!att || att.closed || att.stopRequested) return;
+    att.stopRequested = true;
+    att.stopReason = reason || 'external-stop';
+    att.stopAt = performance.now();
+    att.wallMs = Math.round(att.stopAt - att.startedAt);
     clearTimeout(reel.timer); reel.timer = 0;
     clearTimeout(reel.safetyTimer); reel.safetyTimer = 0;
     reel.progress = 1; updateReelProgress(1);
@@ -4406,16 +4363,20 @@
   }
   function doStopReel(att) {
     if (!att || att.closed) return;
-    att.stopAt = performance.now();
-    try {
-      if (att.rec.state !== 'inactive') att.rec.stop();
-      else finishReelAttempt(att);
-    } catch (e) {
-      reelAttemptFailed(att, 'stop() 실패: ' + String(e && e.message || e));
-      return;
-    }
-    // stop() 후 2.5초 안에 onstop이 안 오면 requestData() → 그래도 안 오면 남은 청크로 강제 완료
+    if (!att.stopAt) { att.stopAt = performance.now(); att.wallMs = Math.round(att.stopAt - att.startedAt); }
+    // v25: stop() 직전에 requestData()로 마지막 프레임까지 체크샷·청크로 밀어낸다
+    try { if (att.rec.state === 'recording' && att.rec.requestData) att.rec.requestData(); } catch (e0) {}
     reel.stopTimer = setTimeout(function () {
+      if (!att || att.closed) return;
+      try {
+        if (att.rec.state !== 'inactive') att.rec.stop();
+        else finishReelAttempt(att);
+      } catch (e) {
+        reelAttemptFailed(att, 'stop() 실패: ' + String(e && e.message || e));
+      }
+    }, 70);
+    // stop() 후 2.5초 안에 onstop이 안 오면 requestData() → 그래도 안 오면 남은 청크로 강제 완료
+    reel.stopWatch = setTimeout(function () {
       if (att.closed) return;
       if (window.console) console.warn('[timeline-map] reel stop watchdog fired:', att.mime);
       try { if (att.rec.state !== 'inactive' && att.rec.requestData) att.rec.requestData(); } catch (e2) {}
@@ -4683,6 +4644,17 @@
     }, 350);
   }
 
+  // v25: 종료 사유를 사람이 읽을 수 있게(배지·배너 진단용)
+  function reelStopReasonLabel(r) {
+    switch (r) {
+      case 'anim-complete': return '애니메이션 15초 완료';
+      case 'safety-timeout-45s': return '45초 비상 타이머';
+      case 'external-stop': return '수동 종료';
+      case 'hidden': return '화면 가림';
+      case 'stall': return '프레임 중단';
+      default: return r || '알 수 없음';
+    }
+  }
   function applyReelDone(att, blob, actualMs) {
     if (reel.url) { try { URL.revokeObjectURL(reel.url); } catch (e4) {} }
     var durMs = actualMs > 0 ? actualMs : REEL_MS;
@@ -4690,9 +4662,12 @@
     reel.blob = blob; reel.size = blob.size; reel.url = URL.createObjectURL(blob);
     reel.type = att.type; reel.ext = att.ext; reel.mime = att.mime;
     reel.actualMs = durMs; reel.truncated = truncated;
+    reel.stopReason = att.stopReason || ''; reel.wallMs = att.wallMs || 0;
+    reel.drawnFrames = att.drawnFrames || 0; reel.requestedFrames = att.requestedFrames || 0;
+    reel.captureMode = att.captureMode || '';
     reel.status = 'done'; reel.progress = 1;
-    reel.attempts.push({ mime: att.mime, bytes: blob.size, ok: true, reason: truncated ? ('끊김 ' + Math.round(durMs) + 'ms') : '' });
-    reel.attempt = null;
+    reel.attempts.push({ mime: att.mime, bytes: blob.size, ok: true, reason: truncated ? ('끊김 ' + Math.round(durMs) + 'ms · ' + (att.stopReason || '')) : '' });
+    reel.attempt = null; reel.restarting = false;
     shareState.reelPreview = true;
     if (shareVideoEl) {
       shareVideoEl.src = reel.url;
@@ -4701,19 +4676,24 @@
       fixReelVideoDuration(shareVideoEl);
     }
     if (shareImgEl) shareImgEl.hidden = true;
-    // v24: 길이는 지어내지 않고 실측값을 그대로 표시한다
-    if (reelSizeEl) reelSizeEl.textContent = (truncated ? '⚠ ' : '') + fmtReelSec(durMs) + ' · 1080×1920 · ' + (blob.size / 1048576).toFixed(1) + ' MB · ' + att.ext.toUpperCase();
+    // v24: 길이는 지어내지 않고 실측값을 그대로 표시한다 · v25: 720×1280
+    if (reelSizeEl) reelSizeEl.textContent = (truncated ? '⚠ ' : '') + fmtReelSec(durMs) + ' · ' + REEL_W + '×' + REEL_H + ' · ' + (blob.size / 1048576).toFixed(1) + ' MB · ' + att.ext.toUpperCase();
     // v23: 진짜 <a download> 링크 — 모바일 크롬에서 직접 탭하면 그대로 저장된다
     if (btnReelSave) {
       btnReelSave.setAttribute('href', reel.url);
       btnReelSave.setAttribute('download', 'timeline-recap.' + att.ext);
       btnReelSave.removeAttribute('aria-disabled');
     }
-    if (truncated) setReelNotice('영상이 ' + fmtReelSec(durMs) + '에서 끊겼어요 — 화면을 켜 둔 채로 다시 시도해 주세요', 'warn');
-    else setReelNotice('');
+    // v25: 끊겼을 때는 이유·벽시계·그린 프레임 수까지 한 줄로 남겨 다음 디버깅을 한 번에 끝낸다
+    if (truncated) {
+      setReelNotice('영상이 ' + fmtReelSec(durMs) + '에서 끊겼어요 — 이유: ' + reelStopReasonLabel(att.stopReason)
+        + ' · 벽시계 ' + fmtReelSec(att.wallMs || 0) + ' · 그린 프레임 ' + (att.drawnFrames || 0) + '장'
+        + ' · ' + reelMimeLabel(att.mime) + ' · ' + (att.captureMode === 'requestFrame' ? '수동 프레임' : '자동 캡처'), 'warn');
+    } else setReelNotice('');
     updateReelProgress(1);
     updateReelUi('done');
-    if (window.console) console.log('[timeline-map] reel ready:', att.type, blob.size, 'bytes,', att.frames, 'frames, actualMs', Math.round(durMs), truncated ? '(truncated)' : '', 'mime', att.mime);
+    if (window.console) console.log('[timeline-map] reel ready:', att.type, blob.size, 'bytes,', att.frames, 'frames, drawn', att.drawnFrames, 'requested', att.requestedFrames,
+      'actualMs', Math.round(durMs), 'wallMs', att.wallMs, 'reason', att.stopReason, truncated ? '(truncated)' : '', 'mime', att.mime, att.captureMode);
   }
 
   function cancelReel(silent) {
@@ -4728,7 +4708,7 @@
     }
     stopReelStream(reel.stream);
     releaseReelWakeLock();
-    reel.attempt = null; reel.cancel = false;
+    reel.attempt = null; reel.cancel = false; reel.restarting = false;
     reel.status = 'idle'; reel.progress = 0; reel.error = '';
     setReelNotice('');
     updateReelProgress(0);
@@ -4762,10 +4742,19 @@
     };
   }
   function reelInfo() {
+    var att = reel.attempt;
     return {
       status: reel.status, progress: Math.round(reel.progress * 1000) / 1000, bytes: reel.size,
       mime: reel.mime, type: reel.type, ext: reel.ext, frames: reel.frames, error: reel.error,
-      actualMs: Math.round(reel.actualMs || 0), truncated: !!reel.truncated, pauseCount: reel.pauseCount || 0, truncRetries: reel.truncRetries || 0,
+      actualMs: Math.round(reel.actualMs || 0), truncated: !!reel.truncated, truncRetries: reel.truncRetries || 0,
+      // v25: 왜·어떻게 끝났는지 100% 추적용
+      stopReason: att ? (att.stopReason || (att.stopRequested ? '' : 'recording')) : reel.stopReason,
+      wallMs: att ? (att.wallMs || 0) : Math.round(reel.wallMs || 0),
+      drawnFrames: att ? (att.drawnFrames || 0) : (reel.drawnFrames || 0),
+      requestedFrames: att ? (att.requestedFrames || 0) : (reel.requestedFrames || 0),
+      captureMode: reel.captureMode || (att ? att.captureMode : ''), w: REEL_W, h: REEL_H, fps: REEL_FPS, bps: REEL_VIDEO_BPS,
+      hiddenAborts: reel.hiddenAborts || 0, stallAborts: reel.stallAborts || 0, restarting: !!reel.restarting,
+      lastTMs: att ? Math.round(att.lastTMs || 0) : 0,
       url: reel.url, supported: !!pickReelMime(), stage: reel.stage,
       mimeList: reelMimeList(), attemptIdx: reel.attemptIdx,
       attempts: reel.attempts.map(function (a) { return { mime: a.mime, bytes: a.bytes, ok: a.ok, reason: a.reason }; }),
@@ -4799,7 +4788,6 @@
           try {
             var db = req.result;
             if (!db.objectStoreNames.contains('timeline')) db.createObjectStore('timeline');
-            if (!db.objectStoreNames.contains('photos')) db.createObjectStore('photos');
           } catch (e) {}
         };
         req.onsuccess = function () { resolve(req.result); };
@@ -4832,12 +4820,11 @@
     return openCacheDb().then(function (db) {
       return new Promise(function (resolve, reject) {
         try {
-          var tx = db.transaction(['timeline', 'photos'], 'readwrite');
+          var tx = db.transaction('timeline', 'readwrite');
           tx.oncomplete = function () { resolve(true); };
           tx.onerror = function () { reject(tx.error || new Error('IndexedDB 오류')); };
           tx.onabort = function () { reject(tx.error || new Error('IndexedDB 삭제 중단')); };
           tx.objectStore('timeline').clear();
-          tx.objectStore('photos').clear();
         } catch (e) { reject(e); }
       });
     });
@@ -4868,21 +4855,6 @@
     return p;
   }
 
-  // 사진 위치 핀 배열([{t,lat,lng,name,kind,size}])을 photos 저장소에 저장
-  function persistPhotosCache() {
-    var items = state.photos.map(function (p) {
-      return {
-        t: p.dateMs || null, lat: Math.round(p.lat * 1e6) / 1e6, lng: Math.round(p.lng * 1e6) / 1e6,
-        name: p.name || '', kind: p.kind || photoKindByName(p.name) || '', size: p.size || 0
-      };
-    });
-    return cachePut('photos', CACHE_KEY, items).then(function () { updateCacheUi(); return true; }, function (err) {
-      if (window.console) console.warn('photo cache save failed', err);
-      toast('사진 위치를 캐시에 저장하지 못했어요 — 저장 공간이 부족하거나 시크릿 모드예요');
-      return false;
-    });
-  }
-
   function isValidDataset(ds) {
     return !!(ds && typeof ds === 'object' &&
       Array.isArray(ds.activities) && Array.isArray(ds.visits) && Array.isArray(ds.clusters) &&
@@ -4902,40 +4874,8 @@
       if (c) { v.cluster = c; c.visits.push(v); }
     }
     ds.topClusters = clusters.slice(0, 10);
+    normalizeModes(ds); // v25: 예전 캐시의 bus/car/cycling/moto → vehicle
     return ds;
-  }
-
-  // 캐시에서 복원한 사진 위치 핀 (좌표·시각·파일명만 — 썸네일은 세션 한정)
-  function restorePhotosFromCache(items) {
-    if (!Array.isArray(items) || !items.length) return 0;
-    var added = 0;
-    items.forEach(function (it) {
-      if (!it || typeof it !== 'object') return;
-      var lat = +it.lat, lng = +it.lng;
-      if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
-      var t = it.t != null ? +it.t : (it.dateMs != null ? +it.dateMs : null);
-      if (t != null && !isFinite(t)) t = null;
-      var rec = {
-        name: typeof it.name === 'string' ? it.name.slice(0, 200) : '사진',
-        lat: lat, lng: lng, dateMs: t, size: +it.size > 0 ? +it.size : 0,
-        kind: it.kind || photoKindByName(it.name) || '', cached: true
-      };
-      var key = photoKeyOf(rec);
-      if (state.photoKeys[key]) return;
-      state.photoKeys[key] = 1;
-      rec.key = key;
-      state.photos.push(rec);
-      added++;
-    });
-    if (added) {
-      renderPhotoMarkers();
-      updatePhotoExport();
-      if (photoInfo) {
-        photoInfo.hidden = false;
-        photoInfo.textContent = '사진 총 ' + state.photos.length.toLocaleString() + '장 (GPS) · 캐시에서 복원 — 캐시됨 (썸네일 재선택 가능)';
-      }
-    }
-    return added;
   }
 
   function setNoteButtons(text, btns, kind) {
@@ -4966,7 +4906,6 @@
   function showRestoredBanner(rec) {
     var when = fmtDateTime(rec && rec.savedAt ? rec.savedAt : Date.now());
     setNoteButtons('저장된 기록 불러옴: ' + ((rec && rec.fileName) || 'Timeline.json') + ' · ' + when, [
-      { id: 'btnNoteDemo', label: '데모 보기', onClick: function () { viewDemoKeepCache(); } },
       { id: 'btnNoteClear', label: '저장 삭제', danger: true, onClick: function () { clearCacheAndDemo(); } }
     ], 'ok cache-restored');
   }
@@ -4992,7 +4931,7 @@
         ? '내 기기 브라우저(IndexedDB)에만 저장된 타임라인 캐시 — 서버로 전송되지 않습니다'
         : '타임라인을 한 번 올리면 이 브라우저(IndexedDB)에만 저장되어 다음 접속 때 자동으로 열려요';
     }
-    if (bclr) bclr.disabled = !(has || state.photos.length);
+    if (bclr) bclr.disabled = !has;
   }
 
   // 페이지 로드: IndexedDB에 저장된 타임라인이 있으면 데모 없이 바로 복원, 없으면 데모
@@ -5000,12 +4939,8 @@
     var seq = ++loadSeq;
     var t0 = performance.now();
     showProgress(true, 0.08, '저장된 기록 확인 중…');
-    return Promise.all([
-      cacheGet('timeline', CACHE_KEY).catch(function () { return null; }),
-      cacheGet('photos', CACHE_KEY).catch(function () { return null; })
-    ]).then(function (res) {
+    return cacheGet('timeline', CACHE_KEY).catch(function () { return null; }).then(function (rec) {
       if (seq !== loadSeq) return false;
-      var rec = res && res[0], photos = res && res[1];
       if (!rec || !isValidDataset(rec.dataset)) {
         if (rec) cacheClearAll().catch(function () {}); // 손상된 캐시는 정리
         showProgress(false);
@@ -5019,11 +4954,9 @@
       state.parseMs = state.restoreMs;
       state.cached = true;
       updateBadge();
-      var pn = restorePhotosFromCache(photos);
       updateCacheUi();
       showProgress(false);
       showRestoredBanner(rec);
-      if (pn) toast('저장된 기록과 사진 위치 ' + pn.toLocaleString() + '곳을 캐시에서 불러왔어요');
       return true;
     }).catch(function (err) {
       if (seq !== loadSeq) return false;
@@ -5054,10 +4987,6 @@
     stopPlayback();
     cacheSaveSeq++;
     state.cached = false; lastCacheMeta = null;
-    state.photos.forEach(function (p) { if (p.url) { try { URL.revokeObjectURL(p.url); } catch (e) {} } });
-    state.photos = []; state.photoKeys = {};
-    renderPhotoMarkers(); updatePhotoExport();
-    if (photoInfo) { photoInfo.hidden = true; photoInfo.textContent = ''; }
     return cacheClearAll().catch(function (err) { if (window.console) console.warn('cache clear failed', err); }).then(function () {
       updateCacheUi();
       return loadDemo();
@@ -5090,7 +5019,6 @@
 
   function bindUI() {
     // ----- top bar -----
-    $('btnUploadTop').addEventListener('click', function () { fileInput.click(); });
     $('btnChoose').addEventListener('click', function () { fileInput.click(); });
     fileInput.addEventListener('change', function () {
       var f = fileInput.files && fileInput.files[0];
@@ -5098,14 +5026,10 @@
       // 읽기가 시작된 뒤에 비워서 같은 파일을 다시 골라도 change가 오게 한다
       setTimeout(function () { fileInput.value = ''; }, 0);
     });
-    $('btnDemo').addEventListener('click', function () { viewDemoKeepCache(); });
-    var btnCacheDemo = $('btnCacheDemo'), btnCacheClear = $('btnCacheClear');
-    if (btnCacheDemo) btnCacheDemo.addEventListener('click', function () { viewDemoKeepCache(); });
+    var btnCacheClear = $('btnCacheClear');
     if (btnCacheClear) btnCacheClear.addEventListener('click', function () { clearCacheAndDemo(); });
-    $('btnPng').addEventListener('click', exportPng);
 
     // ----- v22: 엔딩 SNS 공유 이미지 카드 + 15초 릴스 -----
-    if (btnShareImg) btnShareImg.addEventListener('click', function () { openShareCard(); });
     if (btnShareClose) btnShareClose.addEventListener('click', closeShareCard);
     if (shareCardEl) shareCardEl.addEventListener('click', function (e) {
       if (e.target === shareCardEl || (e.target && e.target.classList && e.target.classList.contains('share-backdrop'))) closeShareCard();
@@ -5135,35 +5059,6 @@
     $('btnSidebarClose').addEventListener('click', function () { openSidebar(false); });
     backdrop.addEventListener('click', function () { openSidebar(false); });
 
-    // ----- photos (EXIF) -----
-    $('btnPhotos').addEventListener('click', function () { photoInput.click(); });
-    photoInput.addEventListener('change', function () {
-      if (photoInput.files && photoInput.files.length) handlePhotoFiles(photoInput.files);
-      setTimeout(function () { photoInput.value = ''; }, 0);
-    });
-    // 폴더째 선택(PC). webkitdirectory를 지원하지 않는 브라우저에서는 버튼을 숨긴다
-    var btnFolder = $('btnPhotoFolder');
-    if ('webkitdirectory' in document.createElement('input') && photoFolderInput) {
-      btnFolder.addEventListener('click', function () { photoFolderInput.click(); });
-      photoFolderInput.addEventListener('change', function () {
-        if (photoFolderInput.files && photoFolderInput.files.length) handlePhotoFiles(photoFolderInput.files);
-        setTimeout(function () { photoFolderInput.value = ''; }, 0);
-      });
-    } else if (btnFolder) {
-      btnFolder.hidden = true;
-    }
-    $('btnPhotoExport').addEventListener('click', exportPhotoLocations);
-    $('btnPhotoImport').addEventListener('click', function () { photoJsonInput.click(); });
-    photoJsonInput.addEventListener('change', function () {
-      var f = photoJsonInput.files && photoJsonInput.files[0];
-      if (f) handlePhotoJsonFile(f);
-      setTimeout(function () { photoJsonInput.value = ''; }, 0);
-    });
-    chkPhotos.addEventListener('change', function () {
-      state.showPhotos = chkPhotos.checked;
-      renderPhotoMarkers();
-    });
-
     // ----- map style -----
     var styleBtns = document.querySelectorAll('.map-style button');
     for (var i = 0; i < styleBtns.length; i++) {
@@ -5174,12 +5069,19 @@
     btnAll.addEventListener('click', function () {
       if (state.period.mode !== 'all') setPeriod({ mode: 'all' });
     });
+    if (yearSel) yearSel.addEventListener('change', function () {
+      if (yearSel.value) setPeriod({ mode: 'year', year: yearSel.value });
+      else setPeriod({ mode: 'all' });
+    });
     monthSel.addEventListener('change', function () {
       if (monthSel.value) setPeriod({ mode: 'month', month: monthSel.value });
+      else if (state.period.year) setPeriod({ mode: 'year', year: state.period.year });
       else if (state.period.mode !== 'all') setPeriod({ mode: 'all' });
     });
     daySel.addEventListener('change', function () {
       if (daySel.value) setPeriod({ mode: 'day', day: daySel.value });
+      else if (state.period.month) setPeriod({ mode: 'month', month: state.period.month });
+      else if (state.period.year) setPeriod({ mode: 'year', year: state.period.year });
       else if (state.period.mode !== 'all') setPeriod({ mode: 'all' });
     });
     $('btnModeAll').addEventListener('click', function () {
@@ -5281,11 +5183,7 @@
       if (!hasFiles(e)) return;
       e.preventDefault(); dragDepth = 0; dropOverlay.hidden = true;
       var files = Array.prototype.slice.call(e.dataTransfer.files || []);
-      if (!files.length) return;
-      var imgs = files.filter(isPhotoFile);
-      var others = files.filter(function (f) { return imgs.indexOf(f) < 0; });
-      if (others.length) handleFile(others[0]);
-      if (imgs.length) handlePhotoFiles(imgs);
+      if (files.length) handleFile(files[0]);
     });
     dropzone.addEventListener('dragover', function (e) { if (hasFiles(e)) { e.preventDefault(); dropzone.classList.add('dragover'); } });
     dropzone.addEventListener('dragleave', function () { dropzone.classList.remove('dragover'); });
@@ -5306,7 +5204,9 @@
     });
     return {
       source: state.source, fileName: state.fileName, fileBytes: state.fileBytes, parseMs: state.parseMs,
-      period: { mode: state.period.mode, month: state.period.month, day: state.period.day },
+      period: { mode: state.period.mode, year: state.period.year || '', month: state.period.month, day: state.period.day },
+      yearCount: Array.isArray(d.years) ? d.years.length : dataYears(state.data).length,
+      years: dataYears(state.data).map(function (yy) { return { key: yy.key, km: Math.round(yy.km * 10) / 10, acts: yy.acts, visits: yy.visits, dayCount: yy.dayCount, months: yy.months.slice() }; }),
       domain: [state.domain.t0, state.domain.t1], t: state.t, playing: state.playing, speed: state.speed, follow: state.follow,
       moveSec: state.moveSec, daySec: state.daySec, dayTenths: dayTenths,
       moveIdx: ps0.i, moveFrac: Math.round(ps0.frac * 1000) / 1000, moveCount: state.moves ? state.moves.length : 0,
@@ -5327,13 +5227,22 @@
       kmNow: Math.round(state.kmNow * 10) / 10, drawCount: state.drawCount, hidden: Object.keys(state.hidden).filter(function (k) { return state.hidden[k]; }),
       center: map ? [map.getCenter().lat, map.getCenter().lng] : null, zoom: map ? +map.getZoom().toFixed(2) : null,
       highlight: state.highlight ? { name: state.highlight.label, count: state.highlight.count } : null,
-      photos: state.photos.length, tileStyle: tileStyle,
+      photos: 0, tileStyle: tileStyle,
       cached: !!state.cached, restored: !!state.restored, restoreMs: state.restoreMs || 0,
-      cachedPhotoCount: state.photos.filter(function (p) { return !!p.cached; }).length,
+      cachedPhotoCount: 0,
       lastDrawMs: state.lastDrawMs || 0, avgDrawMs: state.drawMsN ? Math.round(state.drawMsSum / state.drawMsN * 100) / 100 : 0, drawMsN: state.drawMsN || 0,
       locText: state.locText || '', locWrites: state.locWrites || 0, locSkips: state.locSkips || 0,
       hudLoc: hudLocText ? hudLocText.textContent : '', hudLocHidden: hudLoc ? hudLoc.hidden : null,
-      panEase: { tauMs: TAU_PAN_MS, tauFlightMs: TAU_PAN_FLIGHT_MS, clampFrac: PAN_CLAMP_FRAC, snapFrac: PAN_SNAP_FRAC },
+      panEase: {
+        type: 'critically-damped-spring', omegaFormula: '2*pi/smoothTime',
+        smoothTimeS: PAN_SMOOTH_S, smoothTimeFlightS: PAN_SMOOTH_FLIGHT_S,
+        omega: Math.round((2 * Math.PI / PAN_SMOOTH_S) * 1000) / 1000, omegaFlight: Math.round((2 * Math.PI / PAN_SMOOTH_FLIGHT_S) * 1000) / 1000,
+        zoomSmoothTimeS: ZOOM_SMOOTH_S, zoomSmoothTimeFlightS: ZOOM_SMOOTH_FLIGHT_S,
+        softFrac: PAN_SOFT_FRAC, softGain: PAN_SOFT_GAIN, farFrac: PAN_FAR_FRAC, maxStepPx: PAN_MAX_STEP_PX,
+        snapFrac: null, clampFrac: null, // v25: 하드 스냅·하드 클램프 제거
+        vx: camVx, vy: camVy, vz: camVz, offsetPx: Math.round((camDiag.offsetPx || 0) * 10) / 10,
+        boost: Math.round((camDiag.boost || 1) * 100) / 100, farBias: Math.round((camDiag.farBias || 0) * 100) / 100
+      },
       canvas: canvas ? [canvas.width, canvas.height] : null,
       shareOpen: shareState.open, share: shareInfo(), reel: reelInfo()
     };
@@ -5345,7 +5254,19 @@
     camera: function () {
       if (!map) return null;
       var c = map.getCenter();
-      return { zoom: map.getZoom(), lat: c.lat, lng: c.lng, targetZ: camTargetZ, cap: camProfile().cap, trail: trailPts.length };
+      var offPx = null;
+      if (state.cursor && state.cursor.lat != null) {
+        var zz = map.getZoom();
+        var cl = state.cursor.lng;
+        while (cl - c.lng > 180) cl -= 360;
+        while (cl - c.lng < -180) cl += 360;
+        var a = map.project([state.cursor.lat, cl], zz), b = map.project(c, zz);
+        offPx = Math.round(Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)) * 10) / 10;
+      }
+      return { zoom: map.getZoom(), lat: c.lat, lng: c.lng, targetZ: camTargetZ, cap: camProfile().cap, trail: trailPts.length,
+        vx: camVx, vy: camVy, vz: camVz, offsetPx: offPx, diagOffsetPx: Math.round((camDiag.offsetPx || 0) * 10) / 10,
+        spring: { smoothTimeS: PAN_SMOOTH_S, smoothTimeFlightS: PAN_SMOOTH_FLIGHT_S, omega: 2 * Math.PI / PAN_SMOOTH_S, omegaFlight: 2 * Math.PI / PAN_SMOOTH_FLIGHT_S,
+          zoomSmoothTimeS: ZOOM_SMOOTH_S, zoomSmoothTimeFlightS: ZOOM_SMOOTH_FLIGHT_S, softFrac: PAN_SOFT_FRAC, softGain: PAN_SOFT_GAIN, farFrac: PAN_FAR_FRAC, maxStepPx: PAN_MAX_STEP_PX, boost: camDiag.boost || 1, farBias: camDiag.farBias || 0 } };
     },
     state: state,
     setPeriod: setPeriod,
@@ -5375,7 +5296,6 @@
     loadText: function (text, name) { return processTimelineText(text, { source: 'file', fileName: name || 'inline.json', fileBytes: text.length }, ++loadSeq); },
     loadDemo: loadDemo,
     focusCluster: focusCluster,
-    exportPng: exportPng,
     // v22: 공유 이미지 카드 · 15초 릴스 훅 (검사용)
     share: {
       open: openShareCard,
@@ -5418,17 +5338,13 @@
       blobUrl: function () { return reel.url || ''; },
       frameData: function () { try { return reel.canvas ? reel.canvas.toDataURL('image/png') : ''; } catch (e) { return ''; } },
       // v24 검사용: 지금 녹화를 정상 종료(짧게 끊긴 상황 재현) · WebM 실측 길이 함수
-      stopNow: function () { if (reel.attempt) requestStopReel(reel.attempt); },
+      stopNow: function () { if (reel.attempt) requestStopReel(reel.attempt, 'external-stop'); },
       webmMs: function (u8) { return measureWebmMs(u8); }
     },
     // v16: IndexedDB 로컬 캐시 훅 (검사용)
     cacheInfo: function () {
-      return Promise.all([
-        cacheGet('timeline', CACHE_KEY).catch(function () { return null; }),
-        cacheGet('photos', CACHE_KEY).catch(function () { return null; })
-      ]).then(function (res) {
-        var rec = res[0], ph = res[1];
-        var out = { hasTimeline: false, hasPhotos: Array.isArray(ph), photoCount: Array.isArray(ph) ? ph.length : 0 };
+      return cacheGet('timeline', CACHE_KEY).catch(function () { return null; }).then(function (rec) {
+        var out = { hasTimeline: false };
         if (rec && rec.dataset) {
           out.hasTimeline = true;
           out.fileName = rec.fileName; out.fileSize = rec.fileSize; out.savedAt = rec.savedAt;
@@ -5464,13 +5380,12 @@
   // Init
   // =====================================================================
   function init() {
-    app = $('app'); dropzone = $('dropzone'); fileInput = $('fileInput'); photoInput = $('photoInput');
-    photoFolderInput = $('photoFolderInput'); photoJsonInput = $('photoJsonInput');
-    loadProgress = $('loadProgress'); loadBarFill = $('loadBarFill'); loadText = $('loadText'); photoInfo = $('photoInfo'); uploadNote = $('uploadNote');
+    app = $('app'); dropzone = $('dropzone'); fileInput = $('fileInput');
+    loadProgress = $('loadProgress'); loadBarFill = $('loadBarFill'); loadText = $('loadText'); uploadNote = $('uploadNote');
     dataBadge = $('dataBadge'); statGrid = $('statGrid'); periodLabel = $('periodLabel');
     // v22: 공유 이미지 카드 / 15초 릴스 DOM
     shareCardEl = $('shareCard'); shareImgEl = $('shareImg'); shareVideoEl = $('shareVideo'); shareLoadingEl = $('shareLoading'); shareStatusEl = $('shareStatus');
-    btnShareImg = $('btnShareImg'); btnShareClose = $('btnShareClose'); btnShareNative = $('btnShareNative'); btnShareSave = $('btnShareSave'); btnShareReplay = $('btnShareReplay');
+    btnShareClose = $('btnShareClose'); btnShareNative = $('btnShareNative'); btnShareSave = $('btnShareSave'); btnShareReplay = $('btnShareReplay');
     btnReel = $('btnReel'); btnReelCancel = $('btnReelCancel'); reelProgressEl = $('reelProgress'); reelBarFillEl = $('reelBarFill'); reelTextEl = $('reelText');
     reelDoneEl = $('reelDone'); reelSizeEl = $('reelSize'); btnReelShare = $('btnReelShare'); btnReelSave = $('btnReelSave'); btnReelBackImg = $('btnReelBackImg'); reelNoteEl = $('reelNote'); reelNoticeEl = $('reelNotice');
     modeBars = $('modeBars'); monthBars = $('monthBars'); topPlaces = $('topPlaces'); dayList = $('dayList'); dayCount = $('dayCount');
@@ -5479,15 +5394,17 @@
     hudDate = $('hudDate'); hudTime = $('hudTime'); hudMode = $('hudMode'); hudPlace = $('hudPlace'); hudKm = $('hudKm'); hudMove = $('hudMove');
     hudLoc = $('hudLoc'); hudLocText = $('hudLocText');
     timeLabel = $('timeLabel'); scrubber = $('scrubber'); progLabel = $('progLabel'); speedHint = $('speedHint');
-    btnPlay = $('btnPlay'); btnAll = $('btnAll'); monthSel = $('monthSel'); daySel = $('daySel');
+    btnPlay = $('btnPlay'); btnAll = $('btnAll'); yearSel = $('yearSel'); monthSel = $('monthSel'); daySel = $('daySel');
     btnSidebar = $('btnSidebar'); backdrop = $('backdrop');
-    toastEl = $('toast'); dropOverlay = $('dropOverlay'); mapNotice = $('mapNotice'); chkPhotos = $('chkPhotos');
+    toastEl = $('toast'); dropOverlay = $('dropOverlay'); mapNotice = $('mapNotice');
 
     bindUI();
     initMap();
     document.addEventListener('visibilitychange', onReelVisibilityChange);
-    document.addEventListener('freeze', function () { if (reel.attempt) pauseReelByHidden(reel.attempt); });
-    document.addEventListener('resume', function () { if (reel.attempt && !reelIsHidden()) resumeReelByHidden(reel.attempt); });
+    document.addEventListener('freeze', function () {
+      if (reel.status === 'recording' && reel.attempt && !reel.attempt.closed && !reel.attempt.stopRequested) abortReelAttempt(reel.attempt, 'hidden', 0);
+    });
+    document.addEventListener('resume', function () { if (!reelIsHidden()) resumeReelAfterHidden(); });
     updateCacheUi();
     restoreCache(); // v16: 저장된 기록이 있으면 바로 복원, 없으면 가상 데모 로드
     // v17: 화면 폭이 바뀌면 HUD 진행 표시(데스크톱/모바일 축약)를 다시 계산

@@ -18,7 +18,7 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 | 업로드 상태 | 진행 바 · 드로어 안에 계속 남는 결과/오류 배너(`#uploadNote`) · `File.text()` 실패 시 `FileReader` 폴백 · rAF가 멈춰 있어도 `setTimeout` 폴백으로 진행 |
 | 로컬 캐시 자동 복원 (v16) | 한 번 고른 타임라인을 **브라우저 `IndexedDB`(`timeline-map-cache-v1`)에만 저장**해 다음 접속 때 다시 고르지 않아도 즉시 열림. `timeline` 저장소에는 33.6MB 원본 JSON 문자열 대신 **이미 파싱된 경량 데이터셋(`dataset`)** + `fileName` + `fileSize` + `savedAt`을 저장하고, **`photos` 저장소**에는 사진 위치 핀 배열(`{t, lat, lng, name, kind, size}`)을 저장. 페이지 로드 시 캐시가 있으면 데모 없이 바로 복원하고 `#uploadNote` 배너에 `저장된 기록 불러옴: <파일명> · <날짜/시간>` + **`데모 보기 / 저장 삭제`** 버튼 표시, 없으면 기존처럼 가상 세계 일주 데모. 새 파일을 올리면 캐시를 덮어쓰고, 업로드 카드의 **`데모로 되돌리기 (캐시 삭제)`** 버튼으로 IndexedDB를 비우고 데모로 복귀(`저장된 파일 캐시를 지웠습니다.`). 사진 핀은 새로고침 후 좌표·시각·파일명으로 복원되며 `캐시됨 (썸네일 재선택 가능)`으로 표시(같은 사진을 다시 고르면 그 핀에 썸네일 재연결). 시크릿 모드·`QuotaExceededError`에서도 토스트 안내만 하고 앱은 계속 동작 |
 | 파싱 | `semanticSegments`의 `timelinePath` · `activity` · `visit`만 사용, **`rawSignals`는 아예 읽지 않음** (문자열에서 `semanticSegments` 배열 블록만 잘라 `JSON.parse`) · 아이폰 `location-history.json`처럼 **최상위가 배열**인 파일도 지원 (`timelinePath` 점 시각은 `time` 또는 `durationMinutesOffsetFromStartTime` 폴백). **v24: 좌표 파서 `parseGeo()` 통합** — 아이폰의 `"geo:37.5665,126.9780"`, 안드로이드의 `"37.5665°, 126.9780°"`·`"37.5665, 126.9780"`, `[lat,lng]`, `{lat,lng}`, `{latitudeE7,longitudeE7}`, `{latLng:…}`, `{placeLocation:…}` 전부 인식. UTF-8 BOM 제거. 구형 Takeout `timelineObjects`(`placeVisit`·`activitySegment`)와 `Records.json`(`locations:[{latitudeE7,longitudeE7,timestamp}]`)도 자동 변환. 0건이면 오류 배너에 **최상위 타입·개수·첫 항목 키 목록(값 제외)** 을 표시 |
-| 이동수단 | 도보 · 러닝 · 지하철 · 기차 · 비행 · **차량·대중교통** · 기타 — 색상 구분 + 클릭 필터(숨기기/보이기). **v25: 버스·차량·자전거·오토바이 4종을 `차량·대중교통`(`vehicle`, `#C792EA`) 하나로 통합** (지하철·도보·러닝·기차·비행은 그대로, 예전 IndexedDB 캐시의 bus/car/cycling/moto는 자동 변환) |
+| 이동수단 (v27) | **딱 3종 — `도보`(walking, #6EE7A0) · `차량·대중교통`(vehicle, #C792EA) · `항공·배`(flight, #FF7A59)**. ① 도보 = `WALKING`·`ON_FOOT`·`RUNNING`·`HIKING`·`JOGGING`(러닝·등산 포함) ② 차량·대중교통 = `IN_SUBWAY`·`IN_TRAIN`·`IN_RAIL_VEHICLE`·`IN_TRAM`·`IN_BUS`·`IN_PASSENGER_VEHICLE`·`CYCLING`·`MOTORCYCLING`·`DRIVING` 등 지상 교통 전부 ③ 항공·배 = `FLYING`·`IN_FLIGHT`·`IN_FERRY`·`SAILING`·`BOAT`·`SHIP` 등 항공·선박. 미분류(`UNKNOWN`)는 `차량·대중교통`으로 묶고, 예전 IndexedDB 캐시의 `running`/`subway`/`train`/`bus`/`car`/`cycling`/`moto`/`other` 등 옛 키는 `normalizeModes()`가 열자마자 3종으로 자동 변환한다. 범례·필터·통계 목록에는 항상 이 3종만 표시 |
 | 방문지 | 방문(`visit`)을 **100m 근접 클러스터**로 묶고 방문 횟수 **Top 10** · 클릭 시 확대 + 상세 팝업 |
 | 집 제외 (v12) | `자주 간 곳` 카드 안 **`집 제외` 토글**(기본 켜짐) — `visit.topCandidate.semanticType`이 `TYPE_HOME`/`HOME`/`INFERRED_HOME`이거나 `userLocationProfile.frequentPlaces`의 `HOME` 또는 이름·라벨이 `집`/`Home`인 클러스터를 `isHome`으로 판별해 Top 10 목록과 지도 위 클러스터 원·라벨에서 숨김(이동 경로·재생 선은 그대로). 끄면 `집 포함`으로 다시 모두 표시. 각 항목의 **`집으로 숨기기`** 버튼으로 다른 장소를 수동으로 집 취급할 수도 있음(해제 가능). 설정은 `localStorage`(`timeline-map.home.exclude.v12` · `timeline-map.home.manual.v12`)에 저장 |
 | 재생 (v20) | **하루당 초 스테퍼 단독 UI: `하루당 [−] 1.0초 [+]`** — 버튼 한 번에 0.1초씩 증감(0.1초~10.0초, 기본 1.0초, 소수 1자리 고정 표시, 정수 텐스 계산). v20에서 속도 기준 토글(km당 모드)을 완전히 제거해 하루당 하나만 남겼다. 꾹 누르면 400ms 뒤 85ms 간격으로 연속 증감하고, 한계값(`0.1초`/`10.0초`)에서는 해당 버튼이 비활성화된다. **하루 내 거리 비례 분할**: 일반 이동(`!long`)은 그날의 `daySec`을 이동 거리(`a.dist`, km) 비율로 나눠 갖는다 — `dur_i = daySec × (dist_i ÷ Σdist_normal)`. 예: 하루당 1.0초 · 0.5km 도보 + 9.5km 지하철 → 50ms + 950ms = 1,000ms. 거리 합이 0인 예외일은 `daySec ÷ 일반 이동 수` 균등 분할, 거리 0km 이동은 0ms로 즉시 다음 이동으로 넘어간다(NaN/Infinity 없음). **나라 이동(비행·≥500km, `long`)은 `3.0초` 고정(`LONG_MOVE_MIN_SEC = 3.0`)** — `daySec`과 무관하게(1.0초든 10.0초든) 정확히 3,000ms를 별도로 확보해 로컬 이동의 `daySec`을 잡아먹지 않는다(비행이 있는 날 = 비행 `3,000ms` + 로컬 이동 거리 비례 합계 `daySec`). 데모 비행일 2026-05-12 실측: 비행 3,000ms + 로컬 이동 합계 1,000ms. 속도 힌트는 `하루 1.0초 (거리 비례 · 비행 3.0초)`. 선택 기간(전체·월별·하루)의 실제 이동(`activity`)을 **로컬 날짜(`YYYY-MM-DD`)별로 묶어** 이동이 1건 이상 있는 날(active days)만 시간순으로 재생한다. 하루 안의 빈 체류 시간과 이동이 0건인 빈 날짜는 건너뛴다. 스크러버는 활성 날짜 기준 `(dayIdx + 하루 진행률) / 활성 날짜 수`, HUD는 `일 3 / 207 · 이동 12 / 1,113`(모바일 ≤600px에서는 `3 / 207일 · 이동 12`로 축약). 속도는 `localStorage`(`timeline-map.day.sec.v17`)에 저장. |
@@ -45,6 +45,16 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 - 네트워크 요청은 **지도 타일뿐**(Esri · OpenStreetMap). 좌표가 어떤 서버로도 전송되지 않으며, 역지오코딩도 하지 않습니다. (v21 지도 상단 위치 지명도 브라우저에 내장된 201곳 지명 테이블과의 로컬 거리 계산만 사용합니다 — 외부 API 요청 0건. v22 공유 이미지 카드·15초 릴스도 100% 브라우저 안에서 생성되며, 이미지/영상은 어디로도 자동 전송되지 않고 사용자가 `공유하기`를 누를 때만 OS 공유 시트로 넘깁니다.)
 - **파일은 내 기기 브라우저(IndexedDB)에만 저장되며 서버로 전송되지 않습니다.** (v16) 파싱된 타임라인 데이터셋은 브라우저의 `IndexedDB` 데이터베이스 `timeline-map-cache-v1`의 `timeline` 저장소에만 저장됩니다(사진 기능은 v25에서 제거). `photos` 저장소에만 남고, 업로드 카드의 `데모로 되돌리기 (캐시 삭제)` 또는 배너의 `저장 삭제`로 언제든 지울 수 있습니다. localStorage에는 **설정값만**(카메라 줌 배수 `timeline-map.zoom.mult.v10`, 집 제외 토글 `timeline-map.home.exclude.v12`, 수동 집 지정 좌표 키 `timeline-map.home.manual.v12`, 하루당 초 `timeline-map.day.sec.v17`, 릴스 길이 `timeline-map.reel.len.v26`) 저장합니다.
 - 기본 화면의 데모 데이터는 **창작한 가상의 샘플**이며 실제 사용자 데이터와 무관합니다.
+
+---
+
+## v27 이동수단 3종 통합 + 자동 최신 버전 갱신 (2027-01-01)
+
+- **이동수단 딱 3종**: `도보`(walking, `#6EE7A0`) · `차량·대중교통`(vehicle, `#C792EA`) · `항공·배`(flight, `#FF7A59`). 러닝·등산·조깅 → 도보, 지하철·기차·트램·버스·차량·자전거·오토바이 → 차량·대중교통, 비행·여객선·배 → 항공·배. 파서(`modeOf`) · 데모 · 캐시 정규화(`normalizeModes`) · 범례 · 필터 · 통계 막대 · 지도 색/굵기 · 카메라 줌 · 공유 카드 · 릴스 전 구간이 같은 3종을 쓴다. 미분류(`UNKNOWN`)와 `activity`가 없는 경로-only 파일은 `차량·대중교통`으로 묶어 목록·범례·통계가 항상 3종을 넘지 않는다. 예전 IndexedDB 캐시의 `running`/`subway`/`train`/`bus`/`car`/`cycling`/`moto`/`other` 키는 열자마자 자동 변환된다.
+- **자동 최신 버전 갱신**: `version.json`(`{ "version": 27 }`) + `index.html` `<head>`의 캐시 방지 메타 태그(`Cache-Control: no-cache, no-store, must-revalidate` · `Pragma: no-cache` · `Expires: 0`) + 인라인 부트스트랩 스크립트(22줄, `window.__APP_VERSION = 27`). 페이지 로드 시와 `visibilitychange`(탭 다시 보일 때)마다 `version.json?t=<ms>`를 `cache:'no-store'`로 확인해 서버 `version`이 현재 빌드와 다르면 `sessionStorage`(`timeline-map.reloaded.v<새버전>`) 가드로 **세션당 딱 1회** `location.replace(...?_r=<새버전>)` 자동 새로고침한다. 새 HTML을 받은 뒤에는 `history.replaceState`로 `_r` 파라미터를 지워 주소를 원래 URL로 되돌린다. 오프라인·요청 실패·404는 조용히 무시하고 앱은 기존 그대로 동작한다.
+- **속도 힌트 문구**: `하루 1.0초 (거리 비례 · 비행 3.0초)` → `하루 1.0초 (거리 비례 · 항공·배 3.0초)`.
+- **배포 규칙**: 배포할 때마다 `version.json`의 `version` + `index.html`의 `window.__APP_VERSION` + 캐시 버스팅 `styles.css?v=N` · `app.js?v=N`을 **함께 +1**한다.
+- 캐시 버스팅 `styles.css?v=27` · `app.js?v=27`.
 
 ---
 
@@ -77,6 +87,7 @@ web-apps/timeline-map/
 ├── app.js                파싱 · 집계 · Canvas 렌더 · 재생 · UI · 공유 카드/릴스
 ├── demo-data.js          가상의 세계 일주 데모 Timeline (8개 도시 · 장거리 비행 8편 · 12개월)
 ├── vendor/leaflet/       Leaflet 1.9.4 (BSD-2, 오프라인 벤더링)
+├── version.json          현재 배포 버전 `{ "version": 27 }` — index.html 인라인 스크립트가 이 값을 읽어 자동 새로고침
 └── README.md
 ```
 
@@ -98,7 +109,7 @@ web-apps/timeline-map/
 - 지원하지 않는 형식이면 오류 배너에 `최상위 객체 {…} · items[2] 첫 항목 {kind, payload}`처럼 **키 이름·개수만**(좌표 등 값 제외) 표시해 캡처만으로 원인을 알 수 있습니다
 - `visit.topCandidate.semanticType`이 `INFERRED_HOME`/`INFERRED_WORK`이고 `frequentPlaces`에 `HOME`/`WORK` 라벨이 있으면 클러스터를 **집 / 직장**으로 표시합니다. (집·직장이 100m 안이면 `집·직장`)
 - Google 내보내기에는 장소 **이름**이 없으므로 나머지는 `장소 1`, `장소 2`… 로 표시됩니다(팝업에 좌표·머문 시간·처음/마지막 방문 표시). `topCandidate.name` 필드가 있으면 그 이름을 사용합니다.
-- `timelinePath` 점은 같은 시간대의 `activity` 구간 안에 들어가는 점만 실제 경로로 이어 그립니다(나머지 정지 중 점은 무시). `activity`가 하나도 없는 파일이면 `timelinePath` 전체를 `기타` 경로로 그립니다.
+- `timelinePath` 점은 같은 시간대의 `activity` 구간 안에 들어가는 점만 실제 경로로 이어 그립니다(나머지 정지 중 점은 무시). `activity`가 하나도 없는 파일이면 `timelinePath` 전체를 `차량·대중교통` 경로로 그립니다(v27).
 - 날짜 경계·시각 표시는 브라우저의 로컬 시간대를 따릅니다.
 
 ---
@@ -153,7 +164,7 @@ Framework Preset: **Other**, Build Command 없음, Output Directory `.`
 - 타일을 바꾸려면 `app.js`의 `TILE_DEFS` 객체만 수정하면 됩니다. 실패 시 폴백 순서: `dark → osm → street`.
 - Esri 타일은 최대 네이티브 줌 16이라 그 이상은 확대(업스케일)해서 보여줍니다(`maxNativeZoom: 16`).
 - **깜박임(까맣게 빔) 방지**: Leaflet `Map._resetView`는 `setView(animate:false)`마다 `viewprereset`을 쏘고 GridLayer는 그때마다 `_invalidateAll()`로 모든 타일을 지웁니다. 이 앱은 카메라가 매 프레임 `setView`를 부르므로, `KeepTileLayer`(`L.TileLayer` 확장)로 (1) 전체 무효화·로딩 취소를 막고 (2) 새 레벨 타일이 다 오기 전까지 이전 레벨 타일을 로드 즉시 불투명하게 밑에 유지하며 (3) 빠른 확대·축소 중 타일 레벨 전환을 200ms 스로틀(±2단계 안)합니다. 그 밑에 항상 깔린 저줌 베이스(z4 고정, `maxNativeZoom: 4`)와 배경색 `#1b2026`(Esri 바다톤)이 있어 어떤 순간에도 화면이 비지 않습니다.
-- 캐시 버스팅: `index.html`의 `styles.css?v=26`, `app.js?v=26`.
+- 캐시 버스팅: `index.html`의 `styles.css?v=27`, `app.js?v=27` · `version.json` + `window.__APP_VERSION` + `?v=N` 함께 증가.
 
 ---
 

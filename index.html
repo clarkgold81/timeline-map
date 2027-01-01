@@ -7,9 +7,34 @@
 <title>Timeline Map — 내 1년 이동 지도</title>
 <meta name="description" content="Google 지도 Timeline.json을 브라우저에서만 분석해 이동 기록을 지도 위에 재생하는 무료 웹 앱. 파일은 서버로 전송되지 않습니다.">
 <meta name="theme-color" content="#0a0e15">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d131d'/%3E%3Cpath d='M12 44c9-2 10-16 20-16s8 9 20-6' stroke='%23FFD166' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='51' cy='23' r='5' fill='%234FA3FF'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=26">
+<link rel="stylesheet" href="styles.css?v=27">
+<script>
+(function () {
+  var V = window.__APP_VERSION = 27;
+  try { var u = new URL(location.href); if (u.searchParams.get('_r') === String(V)) { u.searchParams.delete('_r'); history.replaceState(null, '', u.pathname + (u.search || '') + u.hash); } } catch (e) {}
+  var busy = false;
+  function check() {
+    if (busy || navigator.onLine === false) return;
+    busy = true;
+    fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      busy = false;
+      var sv = j && +j.version;
+      if (!sv || sv === V) return;
+      var k = 'timeline-map.reloaded.v' + sv, ok = false;
+      try { if (!sessionStorage.getItem(k)) { sessionStorage.setItem(k, '1'); ok = true; } } catch (e) {}
+      if (!ok) return;
+      try { var w = new URL(location.href); w.searchParams.set('_r', String(sv)); location.replace(w.toString()); } catch (e) { location.reload(); }
+    }).catch(function () { busy = false; });
+  }
+  check();
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
+})();
+</script>
 </head>
 <body>
 <div id="app" class="app" data-sidebar="closed">
@@ -165,7 +190,7 @@
           <span id="secValue" class="speed-value">1.0초</span>
           <button id="secUp" class="step-btn" type="button" aria-label="하루당 시간 0.1초 늘리기" title="하루당 시간 0.1초 늘리기 (꾹 누르면 연속)">+</button>
         </span>
-        <span id="speedHint" class="speed-hint">하루 1.0초 (거리 비례 · 비행 3.0초)</span>
+        <span id="speedHint" class="speed-hint">하루 1.0초 (거리 비례 · 항공·배 3.0초)</span>
       </div>
       <div class="ctrl-group view" role="group" aria-label="카메라">
         <label class="zoom-ctl" title="카메라 줌 — 0.5× / 1×(기본) / 2× / 4×">
@@ -334,6 +359,6 @@
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="demo-data.js"></script>
-<script src="app.js?v=26"></script>
+<script src="app.js?v=27"></script>
 </body>
 </html>

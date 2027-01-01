@@ -14,32 +14,40 @@
   var WD = ['일', '월', '화', '수', '목', '금', '토'];
   var FONT = "'Pretendard','Apple SD Gothic Neo','Noto Sans KR',system-ui,-apple-system,sans-serif";
 
+  // v27: 이동수단을 딱 3종으로 통합 — 도보 · 차량·대중교통 · 항공·배
   var MODES = [
-    { id: 'walking', label: '도보', color: '#6EE7A0', types: ['WALKING', 'ON_FOOT'] },
-    { id: 'running', label: '러닝', color: '#FF9F43', types: ['RUNNING', 'HIKING', 'JOGGING'] },
-    { id: 'subway', label: '지하철', color: '#4FA3FF', types: ['IN_SUBWAY', 'IN_TRAM'] },
-    // v25: 버스·차량·자전거·오토바이 4개를 '차량·대중교통' 하나로 통합(지하철·도보·러닝·기차·비행은 유지)
-    { id: 'vehicle', label: '차량·대중교통', color: '#C792EA', types: ['IN_BUS', 'IN_PASSENGER_VEHICLE', 'DRIVING', 'CYCLING', 'IN_BICYCLE', 'MOTORCYCLING'] },
-    { id: 'train', label: '기차', color: '#A78BFA', types: ['IN_TRAIN', 'IN_RAIL_VEHICLE'] },
-    { id: 'flight', label: '비행', color: '#FF7A59', types: ['FLYING', 'IN_FLIGHT'] },
-    { id: 'other', label: '기타', color: '#94A3B8', types: [] }
+    // ① 도보: 걷기·러닝·등산·조깅 등 사람이 직접 걷는 이동 전부
+    { id: 'walking', label: '도보', color: '#6EE7A0', types: ['WALKING', 'ON_FOOT', 'RUNNING', 'HIKING', 'JOGGING', 'WALK', 'RUN'] },
+    // ② 차량·대중교통: 지하철·기차·트램·버스·승용차·자전거·오토바이 등 지상 교통 전부
+    { id: 'vehicle', label: '차량·대중교통', color: '#C792EA', types: ['IN_SUBWAY', 'IN_TRAM', 'IN_TRAIN', 'IN_RAIL_VEHICLE', 'IN_BUS', 'IN_PASSENGER_VEHICLE', 'IN_ROAD_VEHICLE', 'IN_TAXI', 'DRIVING', 'CYCLING', 'IN_BICYCLE', 'MOTORCYCLING'] },
+    // ③ 항공·배: 비행기와 여객선·배 등 선박 전부 (id는 기존 flight 키를 그대로 확장)
+    { id: 'flight', label: '항공·배', color: '#FF7A59', types: ['FLYING', 'IN_FLIGHT', 'FLIGHT', 'IN_FERRY', 'FERRY', 'SAILING', 'BOAT', 'SHIP', 'WATERCRAFT', 'IN_WATER_VEHICLE'] }
   ];
   var MODE_MAP = {}, TYPE2MODE = {};
   MODES.forEach(function (m) {
     MODE_MAP[m.id] = m;
     m.types.forEach(function (t) { TYPE2MODE[t] = m.id; });
   });
-  function modeOf(type) { return TYPE2MODE[type] || 'other'; }
-  // v25: 예전 캐시(IndexedDB)에 남아 있는 bus/car/cycling/moto 이동을 통합 그룹으로 옮긴다
-  var MODE_ALIAS = { bus: 'vehicle', car: 'vehicle', cycling: 'vehicle', moto: 'vehicle' };
+  // 미분류(UNKNOWN 등)는 차량·대중교통으로 묶는다 — 목록·범례·통계에는 항상 3종만 표시
+  function modeOf(type) { return TYPE2MODE[type] || 'vehicle'; }
+  // v27: 예전 IndexedDB 캐시의 모든 옛 이동수단 키(러닝·지하철·기차·기타 등)를 3종으로 자동 변환
+  var MODE_ALIAS = {
+    running: 'walking', hiking: 'walking', jogging: 'walking', on_foot: 'walking', walk: 'walking', run: 'walking',
+    subway: 'vehicle', train: 'vehicle', tram: 'vehicle', bus: 'vehicle', car: 'vehicle', driving: 'vehicle', taxi: 'vehicle', cycling: 'vehicle', bicycle: 'vehicle', moto: 'vehicle', motorcycle: 'vehicle', other: 'vehicle', unknown: 'vehicle',
+    airsea: 'flight', ferry: 'flight', boat: 'flight', ship: 'flight', sailing: 'flight', watercraft: 'flight'
+  };
   function normalizeModes(ds) {
     if (!ds || !Array.isArray(ds.activities)) return ds;
-    var changed = false, i;
+    var changed = false, i, k;
     for (i = 0; i < ds.activities.length; i++) {
       var a = ds.activities[i];
-      if (a && MODE_ALIAS[a.mode]) { a.mode = MODE_ALIAS[a.mode]; changed = true; }
+      if (!a) continue;
+      if (MODE_ALIAS[a.mode]) { a.mode = MODE_ALIAS[a.mode]; changed = true; }
+      else if (!MODE_MAP[a.mode]) { a.mode = 'vehicle'; changed = true; }
     }
-    if (changed) {
+    var statsBad = !ds.modeStats;
+    if (ds.modeStats) for (k in ds.modeStats) if (Object.prototype.hasOwnProperty.call(ds.modeStats, k) && !MODE_MAP[k]) { statsBad = true; break; }
+    if (changed || statsBad) {
       var ms = {};
       for (i = 0; i < ds.activities.length; i++) {
         var A = ds.activities[i], g = ms[A.mode] || (ms[A.mode] = { count: 0, km: 0 });
@@ -718,7 +726,7 @@
       }
       pushAct(a.mode, a.type, a.t0, a.t1, a.dist / 1000, a.a, a.b, pts);
     }
-    // activity가 전혀 없는 (경로만 있는) 내보내기라면 timelinePath를 '기타' 경로로 살린다
+    // activity가 전혀 없는 (경로만 있는) 내보내기라면 timelinePath를 '차량·대중교통' 경로로 살린다 (v27: 3종 통합)
     if (!acts.length && raw.paths.length) {
       for (i = 0; i < raw.paths.length; i++) {
         var P0 = raw.paths[i];
@@ -728,7 +736,7 @@
           if (k > 0) dist3 += hav(P0.pts[k - 1].lat, P0.pts[k - 1].lng, P0.pts[k].lat, P0.pts[k].lng);
           pts3.push([P0.pts[k].lat, P0.pts[k].lng, P0.pts[k].t]);
         }
-        pushAct('other', 'PATH', P0.t0, P0.t1, dist3 / 1000, P0.pts[0], P0.pts[P0.pts.length - 1], pts3);
+        pushAct('vehicle', 'PATH', P0.t0, P0.t1, dist3 / 1000, P0.pts[0], P0.pts[P0.pts.length - 1], pts3);
       }
     }
     acts.sort(function (a, b) { return a.t0 - b.t0; });
@@ -1401,7 +1409,7 @@
     ctx.globalAlpha = 1;
 
     if (activeAct && !hidden[activeAct.mode]) {
-      var col = (MODE_MAP[activeAct.mode] || MODE_MAP.other).color;
+      var col = (MODE_MAP[activeAct.mode] || MODE_MAP.vehicle).color;
       var ap = new Path2D();
       projShift = shiftFor((activeAct.minLng + activeAct.maxLng) / 2);
       tracePartial(ap, activeAct, Math.max(activeAct.t0, dom.t0), Math.min(T, activeAct.t1, dom.t1), proj);
@@ -1858,7 +1866,7 @@
   // 유효 줌아웃(v15): 0.5× = 1.0, 1× = 0.0, 2× = -1.0, 4× = -2.0
   var ZOOM_OUT = V9_ZOOM_OUT - 1.0 - zoomOff; // 웹 메르카토르 zoom -1 = 가로·세로 2배 넓은 범위
   // ---- 재생 속도에 맞춘 카메라 프로파일 ----
-  // 속도가 빠를수록 줌을 넓게 잡아 짧은 도보·지하철이 지나갈 때마다 화면이 출렁이지 않게 한다.
+  // 속도가 빠를수록 줌을 넓게 잡아 짧은 도보·차량 이동이 지나갈 때마다 화면이 출렁이지 않게 한다.
   // v13: 카메라 배율은 이동 1회당 초(moveSec)에서 파생한다 — speed = 2 / moveSec
   //  (0.3초 → 6.67×, 0.5초 → 4×, 1초(기본) → 2×, 2초 → 1×, 3초 → 0.67×).
   // p.cap은 v9(ZOOM_OUT = 1.0) 기준 값에 사용자 배수만큼 zoomOff를 더해 쓴다.
@@ -1919,12 +1927,9 @@
     else if (cur.act) {
       var a = cur.act, km = a.dist || 0;
       switch (a.mode) {
-        case 'flight': return flightZoom(a, T, prof);
-        case 'train': z = km > 60 ? 11.5 : 12.4; break;
-        case 'subway': z = km > 15 ? 11.8 : 12.6; break;
-        case 'vehicle': z = km > 45 ? 11.8 : (km > 8 ? 12.8 : 13.5); break;
-        case 'walking': z = 15.0; break;
-        case 'running': z = 14.5; break;
+        case 'flight': return flightZoom(a, T, prof); // 항공·배
+        case 'vehicle': z = km > 45 ? 11.8 : (km > 8 ? 12.8 : 13.5); break; // 차량·대중교통
+        case 'walking': z = km > 3 ? 14.5 : 15.0; break; // 도보(긴 러닝은 한 단계 넓게)
         default: z = 14.0;
       }
     } else z = 14.5;
@@ -2213,7 +2218,7 @@
   }
   function updateSpeedHint() {
     // v20: 하루당 표시 시간(초) — 일반 이동은 거리 비례 분배, 나라 이동(비행·≥500km)은 3.0초 고정
-    var hint = '하루 ' + state.daySec.toFixed(1) + '초 (거리 비례 · 비행 3.0초)';
+    var hint = '하루 ' + state.daySec.toFixed(1) + '초 (거리 비례 · 항공·배 3.0초)';
     if (!state.moves || !state.moves.length) { speedHint.textContent = state.data ? '이동 기록 없음' : hint; return; }
     speedHint.textContent = hint;
   }
@@ -3410,7 +3415,7 @@
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     for (m in paths) {
       if (!Object.prototype.hasOwnProperty.call(paths, m)) continue;
-      var col = (MODE_MAP[m] || MODE_MAP.other).color;
+      var col = (MODE_MAP[m] || MODE_MAP.vehicle).color;
       var fl = (m === 'flight');
       ctx.strokeStyle = col;
       ctx.globalAlpha = aG; ctx.lineWidth = (fl ? 12 : 16) / k; ctx.stroke(paths[m]);
@@ -3582,7 +3587,7 @@
     if (la > 0 || ma > 0) drawShareMapLabels(ctx, model, cam, tx, ty, rect, la, ma);
     if (o.cursor) {
       var csx = tx + cam.k * o.cursor.x, csy = ty + cam.k * o.cursor.y;
-      drawShareCursor(ctx, csx, csy, (MODE_MAP[o.cursor.mode] || MODE_MAP.other).color, o.pulse == null ? 0.4 : o.pulse, o.cursorAlpha == null ? 1 : o.cursorAlpha);
+      drawShareCursor(ctx, csx, csy, (MODE_MAP[o.cursor.mode] || MODE_MAP.vehicle).color, o.pulse == null ? 0.4 : o.pulse, o.cursorAlpha == null ? 1 : o.cursorAlpha);
     }
     var vg = ctx.createRadialGradient(rcx, rcy, Math.min(rect.w, rect.h) * 0.36, rcx, rcy, Math.max(rect.w, rect.h) * 0.72);
     vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(3,6,11,.42)');
@@ -3867,7 +3872,7 @@
       drawer.km += fa.dist;
       drawer.doneIdx++;
     }
-    var out = { mode: 'other', x: 0, y: 0, T: model.t1, km: drawer.km, moveCount: drawer.doneIdx, frac: 1, idx: drawer.doneIdx - 1, done: true, partialPath: null, partialMode: null, place: '' };
+    var out = { mode: null, x: 0, y: 0, T: model.t1, km: drawer.km, moveCount: drawer.doneIdx, frac: 1, idx: drawer.doneIdx - 1, done: true, partialPath: null, partialMode: null, place: '' };
     if (drawer.doneIdx < ras.length) {
       var ra2 = ras[drawer.doneIdx], fa2 = ra2.fa;
       var frac = Math.max(0, Math.min(1, (targetW - ra2.start) / ra2.w));
@@ -3983,7 +3988,7 @@
       paintShareHeader(ctx, model);
       paintShareMapPanel(ctx, model, assets, {
         camera: rs.cam, reelDrawer: rs.drawer, reelCursor: cur, dense: dense,
-        trail: rs.trail, trailNow: tMs, trailColor: (MODE_MAP[cur.mode] || MODE_MAP.other).color,
+        trail: rs.trail, trailNow: tMs, trailColor: (MODE_MAP[cur.mode] || MODE_MAP.vehicle).color,
         cursor: cur, pulse: (tMs % 1100) / 1100, cursorAlpha: 1, labelsAlpha: 0, markersAlpha: 0
       });
       paintReelHud(ctx, model, cur, p, tMs, 1);
@@ -4951,7 +4956,7 @@
       if (c) { v.cluster = c; c.visits.push(v); }
     }
     ds.topClusters = clusters.slice(0, 10);
-    normalizeModes(ds); // v25: 예전 캐시의 bus/car/cycling/moto → vehicle
+    normalizeModes(ds); // v27: 예전 캐시의 러닝·지하철·기차·기타 등 모든 옛 이동수단 키 → 도보·차량·대중교통·항공·배 3종
     return ds;
   }
 
@@ -5288,8 +5293,9 @@
     (d.activities || []).forEach(function (a) {
       if (a.t1 <= state.domain.t0 || a.t0 >= state.domain.t1) return;
       modeCounts[a.mode] = (modeCounts[a.mode] || 0) + 1;
-      modeKm[a.mode] = Math.round(((modeKm[a.mode] || 0) + a.dist) * 10) / 10;
+      modeKm[a.mode] = (modeKm[a.mode] || 0) + a.dist;
     });
+    for (var mk in modeKm) if (Object.prototype.hasOwnProperty.call(modeKm, mk)) modeKm[mk] = Math.round(modeKm[mk] * 10) / 10;
     return {
       source: state.source, fileName: state.fileName, fileBytes: state.fileBytes, parseMs: state.parseMs,
       period: { mode: state.period.mode, year: state.period.year || '', month: state.period.month, day: state.period.day },
@@ -5307,6 +5313,7 @@
       totalKm: d.totalKm, actCount: d.activities ? d.activities.length : 0, visitCount: d.visits ? d.visits.length : 0,
       clusterCount: d.clusters ? d.clusters.length : 0, dayCount: d.days ? d.days.length : 0, monthCount: d.months ? d.months.length : 0,
       modeCounts: modeCounts, modeKm: modeKm,
+      modes: MODES.map(function (mm) { return { id: mm.id, label: mm.label, color: mm.color }; }),
       top: (d.topClusters || []).map(function (c) { return { rank: c.rank, name: c.label, count: c.count, hours: Math.round(c.totalMs / 360000) / 10, isHome: !!c.isHome }; }),
       homeExcluded: state.homeExcluded, homeClusterCount: d.homeClusterCount || 0,
       manualHomeCount: Object.keys(state.manualHomes).length,

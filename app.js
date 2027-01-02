@@ -3320,7 +3320,7 @@
         var msg = err && err.message ? String(err.message).slice(0, 300) : '알 수 없는 오류';
         if (err && (err.timelineEmpty || err.detailed)) setUploadNote('err', '⚠ ' + msg);
         else setUploadNote('err', '⚠ ' + msg + ' — Google 지도 타임라인/기록 JSON(Timeline.json · 아이폰 location-history.json)인지 확인해 주세요.');
-        toast('업로드 실패 · ' + msg);
+        toast('업로드 실패 · ' + (msg.split(' — ')[0].slice(0, 70)));
       }
     })();
   }

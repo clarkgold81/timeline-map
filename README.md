@@ -14,7 +14,7 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 
 | 구분 | 내용 |
 |---|---|
-| 업로드 | 드래그&드롭 · 파일 선택 (`<input type="file" accept=".json,application/json,application/octet-stream,text/plain">`). 파일명·MIME으로 미리 거부하지 않고 내용을 읽어 판단(안드로이드 선택기 대응). 33.6MB(3,595 세그먼트) 파일을 약 **90ms**에 파싱 |
+| 업로드 | 드래그&드롭 · 파일 선택 (`<input type="file" accept=".json,application/json,text/json,text/plain,application/octet-stream,*/*">`). 파일명·MIME으로 미리 거부하지 않고 내용을 읽어 판단(안드로이드 선택기 대응). 33.6MB(3,595 세그먼트) 파일을 약 **90ms**에 파싱 |
 | 업로드 상태 | 진행 바 · 드로어 안에 계속 남는 결과/오류 배너(`#uploadNote`) · `File.text()` 실패 시 `FileReader` 폴백 · rAF가 멈춰 있어도 `setTimeout` 폴백으로 진행 |
 | 로컬 캐시 자동 복원 (v16) | 한 번 고른 타임라인을 **브라우저 `IndexedDB`(`timeline-map-cache-v1`)에만 저장**해 다음 접속 때 다시 고르지 않아도 즉시 열림. `timeline` 저장소에는 33.6MB 원본 JSON 문자열 대신 **이미 파싱된 경량 데이터셋(`dataset`)** + `fileName` + `fileSize` + `savedAt`을 저장하고, **`photos` 저장소**에는 사진 위치 핀 배열(`{t, lat, lng, name, kind, size}`)을 저장. 페이지 로드 시 캐시가 있으면 데모 없이 바로 복원하고 `#uploadNote` 배너에 `저장된 기록 불러옴: <파일명> · <날짜/시간>` + **`데모 보기 / 저장 삭제`** 버튼 표시, 없으면 기존처럼 가상 세계 일주 데모. 새 파일을 올리면 캐시를 덮어쓰고, 업로드 카드의 **`데모로 되돌리기 (캐시 삭제)`** 버튼으로 IndexedDB를 비우고 데모로 복귀(`저장된 파일 캐시를 지웠습니다.`). 사진 핀은 새로고침 후 좌표·시각·파일명으로 복원되며 `캐시됨 (썸네일 재선택 가능)`으로 표시(같은 사진을 다시 고르면 그 핀에 썸네일 재연결). 시크릿 모드·`QuotaExceededError`에서도 토스트 안내만 하고 앱은 계속 동작 |
 | 파싱 | `semanticSegments`의 `timelinePath` · `activity` · `visit`만 사용, **`rawSignals`는 아예 읽지 않음** (문자열에서 `semanticSegments` 배열 블록만 잘라 `JSON.parse`) · 아이폰 `location-history.json`처럼 **최상위가 배열**인 파일도 지원 (`timelinePath` 점 시각은 `time` 또는 `durationMinutesOffsetFromStartTime` 폴백). **v24: 좌표 파서 `parseGeo()` 통합** — 아이폰의 `"geo:37.5665,126.9780"`, 안드로이드의 `"37.5665°, 126.9780°"`·`"37.5665, 126.9780"`, `[lat,lng]`, `{lat,lng}`, `{latitudeE7,longitudeE7}`, `{latLng:…}`, `{placeLocation:…}` 전부 인식. UTF-8 BOM 제거. 구형 Takeout `timelineObjects`(`placeVisit`·`activitySegment`)와 `Records.json`(`locations:[{latitudeE7,longitudeE7,timestamp}]`)도 자동 변환. 0건이면 오류 배너에 **최상위 타입·개수·첫 항목 키 목록(값 제외)** 을 표시 |
@@ -45,6 +45,25 @@ Google 지도 타임라인 내보내기 파일(안드로이드 **Timeline.json**
 - 네트워크 요청은 **지도 타일뿐**(Esri · OpenStreetMap). 좌표가 어떤 서버로도 전송되지 않으며, 역지오코딩도 하지 않습니다. (v21 지도 상단 위치 지명도 브라우저에 내장된 201곳 지명 테이블과의 로컬 거리 계산만 사용합니다 — 외부 API 요청 0건. v22 공유 이미지 카드·15초 릴스도 100% 브라우저 안에서 생성되며, 이미지/영상은 어디로도 자동 전송되지 않고 사용자가 `공유하기`를 누를 때만 OS 공유 시트로 넘깁니다.)
 - **파일은 내 기기 브라우저(IndexedDB)에만 저장되며 서버로 전송되지 않습니다.** (v16) 파싱된 타임라인 데이터셋은 브라우저의 `IndexedDB` 데이터베이스 `timeline-map-cache-v1`의 `timeline` 저장소에만 저장됩니다(사진 기능은 v25에서 제거). `photos` 저장소에만 남고, 업로드 카드의 `데모로 되돌리기 (캐시 삭제)` 또는 배너의 `저장 삭제`로 언제든 지울 수 있습니다. localStorage에는 **설정값만**(카메라 줌 배수 `timeline-map.zoom.mult.v10`, 집 제외 토글 `timeline-map.home.exclude.v12`, 수동 집 지정 좌표 키 `timeline-map.home.manual.v12`, 하루당 초 `timeline-map.day.sec.v17`, 릴스 길이 `timeline-map.reel.len.v26`) 저장합니다.
 - 기본 화면의 데모 데이터는 **창작한 가상의 샘플**이며 실제 사용자 데이터와 무관합니다.
+
+---
+
+## v30 아이폰 location-history.json 파싱 보강 · 빈 파일 진단 (2027-01-02)
+
+- **`세그먼트(배열) 0개` 오류의 원인**: 아이폰에서 올린 파일이 유효한 JSON이지만 **최상위 배열이 비어 있는 `[]`**(2~4바이트)인 경우다. v29까지는 `Array.isArray(full)` 분기에서 `s2 = full`(길이 0) → `buildDataset`이 활동·방문·경로 0건 → `finalize`가 `읽을 수 있는 위치 기록이 없어요 · 세그먼트(배열) 0개`를 던졌다(좌표·시각 파싱 실패가 아니다). 2024년 이후 Google 지도 타임라인은 기기(폰)에만 저장되므로, **그 아이폰의 Google 지도 타임라인이 꺼져 있거나 기록이 없으면 빈 `[]` 파일이 내보내진다**.
+- **빈 파일 전용 안내**: `[]`·`["semanticSegments": []]`·0바이트 파일은 이제 원인과 해결 방법을 바로 보여준다 — `빈 타임라인 파일이에요 — 기록 0개 · 배열 0개 · 파일 4 B · 루트:배열 0개 · 인코딩:UTF-8 · 파싱:정상 — Google 지도 앱에서 타임라인이 켜져 있고 기록이 보이는 아이폰에서 다시 내보내 주세요`. 0바이트는 `파일이 0 B예요 — 아직 다운로드되지 않았거나(아이클라우드 구름 아이콘) …`.
+- **파서 보강**:
+  - 좌표 `parseGeo()` — `geo:37.5,127.0` · `geo:37.5, 127.0` · `geo:37.5,127.0;crs=wgs84` · `geo:37.5,127.0?z=17` · `37.5°, 127.0°` · `37.5° N, 127.0° E` · `33.8° S, 151.2° E` · `[lat,lng]` · `{lat,lng}` · `{latitude,longitude}` · `{latitudeE7,longitudeE7}` · `{latE7,lngE7}` · `{latLng:…}` · `{placeLocation:…}` · `{point:…}` · `{geo:…}` · 중첩 객체(깊이 4) 전부.
+  - 시각 `toMs()` — ISO `Z` / `+09:00` / `-10:00`, 밀리초 유무, 공백 구분(`YYYY-MM-DD HH:MM`), `+0900`, epoch **초(10자리)·밀리초(13자리)·마이크로초** (숫자·숫자 문자열 모두). `startTimeTimezoneUtcOffsetMinutes` / `endTimeTimezoneUtcOffsetMinutes`(문자열에 오프셋이 없을 때) 적용.
+  - 구조 `resolveTimelineRoot()` — 최상위 배열(아이폰) · 중첩 배열 `[[…]]` · 래퍼 키 `semanticSegments` · `timelineObjects` · `locations` · `segments` · `entries` · `timeline` · `data` · `locationHistory` · `records` · `history` · `items`(내용이 타임라인 형태일 때) · 중첩 객체(깊이 4). 키 이름이 달라도 배열/객체 안이 세그먼트·기록 모양이면 인식.
+  - 항목 — `activity.start`/`end`(+`startLocation`/`endLocation`), `visit.topCandidate.placeLocation`(+`location`, 대문자 `placeID`), `timelinePath[].point`(+`{lat,…}`), `durationMinutesOffsetFromStartTime`(문자열/숫자·`minutesOffsetFromStartTime`), `distanceMeters`(문자열/숫자·쉼표).
+  - 이동수단 — 아이폰의 소문자 문장형 `type`(`"walking"`, `"in passenger vehicle"`, `"in bus"`, `"flying"` …)을 대문자 키로 정규화해 3종(도보/차량·대중교통/항공·배)에 동일 분류.
+  - 파일 읽기 — `<input accept>`에 `text/json`·`*/*` 추가(iOS 파일 선택기가 UTI를 좁혀 JSON을 못 고르는 경우 대비). UTF-16LE/BE BOM 파일은 ArrayBuffer로 다시 읽어 디코딩. UTF-8 BOM·제로폭 문자·앞뒤 제어문자·후행 쉼표·앞쪽 안내문이 붙은 JSON도 허용.
+  - 구형 Takeout `timelineObjects`도 `startTimestampMs`/`endTimestampMs`(ms 숫자) 지원.
+- **진단 배너(개인정보 0)**: 값(좌표·주소·이름)은 절대 쓰지 않고 `파일 크기 · 루트:배열 N개 | 루트:객체 {키…} · 첫항목:{키…} · 인코딩:UTF-8 · 파싱:정상|실패`와 JSON 실패 시 `첫문자:0x..`만 표시. 예: `타임라인 기록을 찾지 못했어요 · 파일 113 B · 루트:객체 {exportInfo, items} · exportInfo:{version} · items[1] 첫항목:{kind, payload} · 인코딩:UTF-8 · 파싱:정상`.
+- **검사 훅**: `window.__tl.parse(text, meta)` — 상태를 바꾸지 않고 파싱 결과/진단만 반환.
+- **검증**: iOS 형식 11개 항목 혼합(오프셋·epoch 문자열·`geo:` 변형·소문자 이동수단, 도보 6.2 / 차량 9.1 / 항공 325km, 집 제외 1곳) · 좌표 변형 14종 · 래퍼 8종 · 중첩 배열 · `Records.json`(`latitudeE7`/`latE7`) · `timelineObjects` · 오프셋 분(`09:00` → KST 2026-07-01) · BOM/제어문자/후행 쉼표 · UTF-16LE 업로드 · 빈 배열/빈 semanticSegments/0바이트/비JSON/모르는 모양(배너 문구) · 실제 안드로이드 33.6MB 파일 회귀(활동 1,113건 · 방문 813회 · 145곳 · 207일 · 3,147.06km, 도보 789.1 / 차량·대중교통 2,357.9) · v29 백그라운드 일시정지 · v28 모바일 320/360/390/412 겹침 0 · 15초/30초 릴스 선택 · v29→v30 자동 새로고침(version.json).
+- 캐시 버스팅 `styles.css?v=30` · `app.js?v=30` · `version.json` `{ "version": 30 }`.
 
 ---
 

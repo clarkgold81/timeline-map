@@ -29,7 +29,21 @@
     m.types.forEach(function (t) { TYPE2MODE[t] = m.id; });
   });
   // 미분류(UNKNOWN 등)는 차량·대중교통으로 묶는다 — 목록·범례·통계에는 항상 3종만 표시
-  function modeOf(type) { return TYPE2MODE[type] || 'vehicle'; }
+  // v30: 아이폰 내보내기의 type은 "in passenger vehicle" · "walking" · "flying" 같은 소문자 문장형 —
+  // 대문자·밑줄 키로 정규화해서 안드로이드와 같은 3종 분류로 맞춘다.
+  function normType(t) {
+    if (t == null) return 'UNKNOWN';
+    var v = String(t).trim().toUpperCase().replace(/[\s\-]+/g, '_');
+    return v || 'UNKNOWN';
+  }
+  function modeOf(type) {
+    if (type == null) return 'vehicle';
+    var k = normType(type);
+    if (TYPE2MODE[k]) return TYPE2MODE[k];
+    if (/WALK|RUN|HIK|JOG|FOOT|PEDESTRIAN/.test(k)) return 'walking';
+    if (/FLY|FLIGHT|FERRY|BOAT|SHIP|SAIL|WATER|CRUISE/.test(k)) return 'flight';
+    return 'vehicle';
+  }
   // v27: 예전 IndexedDB 캐시의 모든 옛 이동수단 키(러닝·지하철·기차·기타 등)를 3종으로 자동 변환
   var MODE_ALIAS = {
     running: 'walking', hiking: 'walking', jogging: 'walking', on_foot: 'walking', walk: 'walking', run: 'walking',
@@ -115,43 +129,43 @@
     var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
     return (HEXA[key] = 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')');
   }
-  // v24: 좌표 표현을 하나로 통합 파싱 — 아이폰 Google 지도 location-history.json의 "geo:37.5665,126.9780",
-  // 안드로이드의 "37.5665°, 126.9780°", "37.5665, 126.9780", [lat,lng], {lat,lng}, {latitudeE7,longitudeE7},
-  // {latLng:...}, {placeLocation:...}, {location:...} 전부 [lat,lng]로 돌려준다.
+  // v30: 좌표 표현 통합 파서 — 아이폰 "geo:37.5,127.0"(공백·;crs=·?z= 파라미터 변형 포함), "37.5°, 127.0°", "37.5° N, 127.0° E",
+  // 안드로이드 "[lat,lng]", {lat,lng}, {latitude,longitude}, {latitudeE7,longitudeE7}, {latE7,lngE7},
+  // {latLng:...}, {placeLocation:...}, {location:...}, {point:...}, {geo:...} 전부 [lat,lng]로 돌려준다.
+  function toLLPair(la, ln) {
+    la = +la; ln = +ln;
+    if (!isFinite(la) || !isFinite(ln)) return null;
+    if (Math.abs(la) > 90 || Math.abs(ln) > 180) return null;
+    return [la, ln];
+  }
   function parseGeo(v, depth) {
     if (v == null) return null;
     if (Array.isArray(v)) {
       if (v.length < 2) return null;
-      var ala = +v[0], aln = +v[1];
-      if (isFinite(ala) && isFinite(aln) && Math.abs(ala) <= 90 && Math.abs(aln) <= 180) return [ala, aln];
-      return null;
+      return toLLPair(v[0], v[1]);
     }
     if (typeof v === 'object') {
-      if ((depth || 0) > 3) return null;
-      var ela, eln;
-      if (v.latitudeE7 != null && v.longitudeE7 != null) {
-        ela = +v.latitudeE7 / 1e7; eln = +v.longitudeE7 / 1e7;
-        if (isFinite(ela) && isFinite(eln) && Math.abs(ela) <= 90 && Math.abs(eln) <= 180) return [ela, eln];
-        return null;
+      if ((depth || 0) > 4) return null;
+      var ll;
+      if (v.latitudeE7 != null && v.longitudeE7 != null) return toLLPair(+v.latitudeE7 / 1e7, +v.longitudeE7 / 1e7);
+      if (v.latE7 != null && v.lngE7 != null) return toLLPair(+v.latE7 / 1e7, +v.lngE7 / 1e7);
+      if (v.latE7 != null && v.lonE7 != null) return toLLPair(+v.latE7 / 1e7, +v.lonE7 / 1e7);
+      if (v.lat != null && v.lng != null) { ll = toLLPair(v.lat, v.lng); if (ll) return ll; }
+      if (v.lat != null && v.lon != null) { ll = toLLPair(v.lat, v.lon); if (ll) return ll; }
+      if (v.latitude != null && v.longitude != null) { ll = toLLPair(v.latitude, v.longitude); if (ll) return ll; }
+      if (v.latitude != null && v.lon != null) { ll = toLLPair(v.latitude, v.lon); if (ll) return ll; }
+      var subKeys = ['latLng', 'placeLocation', 'location', 'point', 'geo', 'center', 'position', 'coordinates'];
+      for (var q = 0; q < subKeys.length; q++) {
+        var sub = v[subKeys[q]];
+        if (sub != null && sub !== v) { var inner = parseGeo(sub, (depth || 0) + 1); if (inner) return inner; }
       }
-      if (v.lat != null && v.lng != null) {
-        ela = +v.lat; eln = +v.lng;
-        if (isFinite(ela) && isFinite(eln) && Math.abs(ela) <= 90 && Math.abs(eln) <= 180) return [ela, eln];
-        return null;
-      }
-      if (v.latitude != null && v.longitude != null) {
-        ela = +v.latitude; eln = +v.longitude;
-        if (isFinite(ela) && isFinite(eln) && Math.abs(ela) <= 90 && Math.abs(eln) <= 180) return [ela, eln];
-        return null;
-      }
-      var inner = v.latLng != null ? v.latLng : (v.placeLocation != null ? v.placeLocation : (v.location != null ? v.location : (v.point != null ? v.point : (v.geo != null ? v.geo : null))));
-      if (inner != null) return parseGeo(inner, (depth || 0) + 1);
       return null;
     }
     if (typeof v !== 'string') return null;
-    var s = v.replace(/^\uFEFF/, '').trim();
+    var s = v.replace(/[\uFEFF\u200B\u200C\u200D\u2060]/g, '').trim();
     if (!s) return null;
-    s = s.replace(/^geo:/i, '');
+    s = s.replace(/^geo:/i, '').trim();
+    s = s.replace(/[?#].*$/, ''); // geo:37.5,127.0?z=17 같은 쿼리 제거
     var nums = s.match(/[+-]?\d+(?:\.\d+)?/g);
     if (!nums || nums.length < 2) return null;
     var la = parseFloat(nums[0]), ln = parseFloat(nums[1]);
@@ -162,12 +176,45 @@
     return [la, ln];
   }
   function parseLL(s) { return parseGeo(s); }
-  // v24: 숫자(ms)·ISO 문자열 타임스탬프를 모두 ms로
-  function toMs(v) {
+  // v30: 숫자(epoch 초·ms·µs)·숫자 문자열·ISO 문자열(+09:00/-10:00, 밀리초 유무, 공백 구분)을 모두 ms로.
+  // 문자열에 시간대가 없고 offsetMinutes(startTimeTimezoneUtcOffsetMinutes 등)가 있으면 그 오프셋을 붙인다.
+  function toMs(v, offsetMinutes) {
     if (v == null) return NaN;
-    if (typeof v === 'number') return isFinite(v) && v > 0 ? v : NaN;
-    var t = Date.parse(v);
+    if (typeof v === 'number') {
+      if (!isFinite(v) || v <= 0) return NaN;
+      if (v >= 1e8 && v < 1e11) return Math.round(v * 1000);   // epoch 초
+      if (v >= 1e11 && v <= 1e14) return Math.round(v);       // epoch 밀리초
+      if (v > 1e14 && v < 1e17) return Math.round(v / 1000);  // epoch 마이크로초
+      return v;
+    }
+    var s = String(v).replace(/[\uFEFF\u200B\u200C\u200D\u2060]/g, '').trim();
+    if (!s) return NaN;
+    if (/^[+-]?\d+(?:\.\d+)?$/.test(s)) return toMs(parseFloat(s), offsetMinutes);
+    s = s.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})/, '$1T$2'); // "2026-01-02 10:00" → T
+    s = s.replace(/(\.\d{3})\d+/, '$1');                            // 소수점 3자리 초까지만
+    s = s.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');                  // +0900 → +09:00
+    if (/\d{2}:\d{2}/.test(s) && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+      var off = offsetMinutes != null && offsetMinutes !== '' ? +offsetMinutes : NaN;
+      if (isFinite(off)) {
+        var sign = off < 0 ? '-' : '+', a = Math.abs(off), hh = Math.floor(a / 60), mm = a % 60;
+        s += sign + (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm;
+      }
+    }
+    var t = Date.parse(s);
     return isFinite(t) ? t : NaN;
+  }
+  // v30: 세그먼트의 startTime/endTime + 시간대 오프셋 필드(startTimeTimezoneUtcOffsetMinutes 등)를 함께 읽는다
+  function segTimeMs(seg, which) {
+    if (!seg) return NaN;
+    var v, off;
+    if (which === 'end') {
+      v = seg.endTime != null ? seg.endTime : (seg.endTimestamp != null ? seg.endTimestamp : seg.endTimestampMs);
+      off = seg.endTimeTimezoneUtcOffsetMinutes != null ? seg.endTimeTimezoneUtcOffsetMinutes : (seg.timezoneUtcOffsetMinutes != null ? seg.timezoneUtcOffsetMinutes : seg.utcOffsetMinutes);
+    } else {
+      v = seg.startTime != null ? seg.startTime : (seg.startTimestamp != null ? seg.startTimestamp : (seg.startTimestampMs != null ? seg.startTimestampMs : seg.timestamp));
+      off = seg.startTimeTimezoneUtcOffsetMinutes != null ? seg.startTimeTimezoneUtcOffsetMinutes : (seg.timezoneUtcOffsetMinutes != null ? seg.timezoneUtcOffsetMinutes : seg.utcOffsetMinutes);
+    }
+    return toMs(v, off);
   }
   function upperBound(arr, v) { var lo = 0, hi = arr.length; while (lo < hi) { var mid = (lo + hi) >> 1; if (arr[mid] <= v) lo = mid + 1; else hi = mid; } return lo; }
   function lowerBound(arr, v) { var lo = 0, hi = arr.length; while (lo < hi) { var mid = (lo + hi) >> 1; if (arr[mid] < v) lo = mid + 1; else hi = mid; } return lo; }
@@ -343,13 +390,44 @@
   }
 
   // v24: 오류 배너용 JSON 모양 요약 — 값(좌표·주소 등 민감 정보)은 절대 넣지 않고 키 이름과 개수만 적는다
+  function safeKey(k) { k = String(k); return k.length > 32 ? k.slice(0, 32) + '…' : k; }
   function describeJsonKeys(o, max) {
     if (o == null) return String(o);
     if (typeof o !== 'object') return typeof o;
     if (Array.isArray(o)) return '배열 ' + o.length + '개';
     var ks = Object.keys(o);
     var lim = max || 6;
-    return '{' + ks.slice(0, lim).join(', ') + (ks.length > lim ? ',…' : '') + '}';
+    var out = [];
+    for (var i = 0; i < ks.length && i < lim; i++) out.push(safeKey(ks[i]));
+    return '{' + out.join(', ') + (ks.length > lim ? ',…' : '') + '}';
+  }
+  // v30: 실패 배너용 한 줄 진단 — 값(좌표·주소·이름)은 절대 넣지 않고
+  // 파일 크기 · 루트 타입/개수 · 최상위 키(≤8) · 첫 항목 키(≤8) · 인코딩 · 파싱 상태만 적는다.
+  function jsonDiag(full, meta, parseState) {
+    try {
+      var parts = [];
+      if (meta && typeof meta.fileBytes === 'number' && isFinite(meta.fileBytes)) parts.push('파일 ' + describeBytes(meta.fileBytes));
+      if (Array.isArray(full)) {
+        parts.push('루트:배열 ' + full.length.toLocaleString('en-US') + '개');
+        if (full.length) parts.push('첫항목:' + describeJsonKeys(full[0], 8));
+      } else if (full && typeof full === 'object') {
+        parts.push('루트:객체 ' + describeJsonKeys(full, 8));
+        var ks = Object.keys(full);
+        for (var i = 0; i < ks.length && i < 8; i++) {
+          var v = full[ks[i]];
+          if (Array.isArray(v)) {
+            parts.push(safeKey(ks[i]) + '[' + v.length.toLocaleString('en-US') + ']' + (v.length ? ' 첫항목:' + describeJsonKeys(v[0], 8) : ''));
+            break;
+          }
+          if (v && typeof v === 'object') parts.push(safeKey(ks[i]) + ':' + describeJsonKeys(v, 8));
+        }
+      } else {
+        parts.push('루트:' + (full === null ? 'null' : typeof full));
+      }
+      if (meta && meta.enc) parts.push('인코딩:' + meta.enc);
+      if (parseState) parts.push('파싱:' + parseState);
+      return parts.join(' · ').slice(0, 230);
+    } catch (e) { return ''; }
   }
   function describeJsonShape(full) {
     try {
@@ -403,7 +481,7 @@
       if (o.placeVisit) {
         var pv = o.placeVisit, loc = pv.location || {}, dur = pv.duration || {};
         var ll = parseGeo(loc);
-        var st = toMs(dur.startTimestamp), en = toMs(dur.endTimestamp);
+        var st = toMs(dur.startTimestamp != null ? dur.startTimestamp : dur.startTimestampMs), en = toMs(dur.endTimestamp != null ? dur.endTimestamp : dur.endTimestampMs);
         if (!ll || !isFinite(st)) continue;
         out.push({
           startTime: st, endTime: isFinite(en) && en >= st ? en : st,
@@ -412,7 +490,7 @@
       } else if (o.activitySegment) {
         var asg = o.activitySegment, d2 = asg.duration || {};
         var a = parseGeo(asg.startLocation), b = parseGeo(asg.endLocation);
-        var st2 = toMs(d2.startTimestamp), en2 = toMs(d2.endTimestamp);
+        var st2 = toMs(d2.startTimestamp != null ? d2.startTimestamp : d2.startTimestampMs), en2 = toMs(d2.endTimestamp != null ? d2.endTimestamp : d2.endTimestampMs);
         if ((!a && !b) || !isFinite(st2)) continue;
         if (!a) a = b; if (!b) b = a;
         var seg = {
@@ -443,7 +521,7 @@
       if (!r || typeof r !== 'object') continue;
       var ll = parseGeo(r);
       if (!ll) continue;
-      var t = r.timestamp != null ? toMs(r.timestamp) : (r.timestampMs != null ? +r.timestampMs : NaN);
+      var t = r.timestamp != null ? toMs(r.timestamp) : (r.timestampMs != null ? toMs(r.timestampMs) : NaN);
       if (!isFinite(t)) continue;
       pts.push({ t: t, lat: ll[0], lng: ll[1] });
     }
@@ -459,46 +537,183 @@
     return out;
   }
 
-  function parseTimelineText(text) {
-    if (!text || !text.replace(/\s+/g, '')) throw new Error('파일이 비어 있어요');
-    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1); // UTF-8 BOM 제거
-    text = text.replace(/^\s+/, '');
-    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1); // 공백 뒤 BOM도 제거
+  // v30: 후행 쉼표(문자열 바깥)를 조용히 제거 — 일부 내보내기·편집기 저장본 대비
+  function stripTrailingCommas(s) {
+    var out = [], inStr = false, esc = false;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i);
+      if (inStr) {
+        out.push(c);
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') { inStr = true; out.push(c); continue; }
+      if (c === ',') {
+        var j = i + 1;
+        while (j < s.length) { var cc = s.charCodeAt(j); if (cc === 32 || cc === 9 || cc === 10 || cc === 13) j++; else break; }
+        var nc = s.charAt(j);
+        if (nc === ']' || nc === '}') continue;
+      }
+      out.push(c);
+    }
+    return out.join('');
+  }
+  function parseJsonLoose(text) {
+    try { return { ok: true, value: JSON.parse(text) }; } catch (e) {}
+    var s = text.replace(/^[\uFEFF\u200B\u200C\u200D\u2060\s]+/, '');
+    if (s !== text) { try { return { ok: true, value: JSON.parse(s) }; } catch (e1) {} }
+    // JSON 앞에 안내 문구가 붙은 경우 첫 { 또는 [ 부터
+    var i = s.search(/[\[{]/);
+    if (i > 0) { try { return { ok: true, value: JSON.parse(s.slice(i)) }; } catch (e2) {} }
+    var fixed = stripTrailingCommas(s);
+    if (fixed !== s) { try { return { ok: true, value: JSON.parse(fixed) }; } catch (e3) {} }
+    if (i > 0) {
+      var f2 = stripTrailingCommas(s.slice(i));
+      try { return { ok: true, value: JSON.parse(f2) }; } catch (e4) {}
+    }
+    return { ok: false };
+  }
+  function flattenNestedArrays(arr) {
+    var cur = arr, guard = 0;
+    while (guard++ < 4) {
+      var hasArr = false;
+      for (var i = 0; i < cur.length && i < 16; i++) if (Array.isArray(cur[i])) { hasArr = true; break; }
+      if (!hasArr) break;
+      var out = [];
+      for (var j = 0; j < cur.length; j++) {
+        if (Array.isArray(cur[j])) for (var k = 0; k < cur[j].length; k++) out.push(cur[j][k]);
+        else out.push(cur[j]);
+      }
+      cur = out;
+    }
+    return cur;
+  }
+  function isSegmentLike(o) {
+    return !!(o && typeof o === 'object' && !Array.isArray(o) &&
+      (o.visit != null || o.activity != null || o.timelinePath != null || (o.startTime != null && o.endTime != null)));
+  }
+  function isRecordLike(o) {
+    return !!(o && typeof o === 'object' && !Array.isArray(o) &&
+      (o.latitudeE7 != null || o.longitudeE7 != null || o.latE7 != null || o.lngE7 != null ||
+        (o.lat != null && (o.lng != null || o.lon != null)) || (o.latitude != null && o.longitude != null)));
+  }
+  function isLegacyObjLike(o) { return !!(o && typeof o === 'object' && (o.placeVisit || o.activitySegment)); }
+
+  // v30: 어떤 변형이 와도 타임라인 세그먼트 배열을 찾아낸다.
+  //  최상위 배열(아이폰) · 중첩 배열 · { semanticSegments | timelineObjects | locations | segments | entries | timeline | data ... }
+  //  결과: {segments, label} | {empty:true, label} | null
+  function resolveTimelineRoot(full) {
+    var emptyHit = null;
+    var KEYS = ['semanticSegments', 'timelineObjects', 'locations', 'segments', 'entries', 'timeline', 'data', 'locationHistory', 'records', 'history', 'items'];
+    function fromArray(arr, keyName, depth) {
+      var flat = flattenNestedArrays(arr);
+      if (!flat.length) { if (!emptyHit) emptyHit = { label: (keyName || '배열') + ' 0개' }; return null; }
+      var segs = 0, recs = 0, legacy = 0, objs = 0;
+      for (var i = 0; i < flat.length && i < 30; i++) {
+        var it = flat[i];
+        if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+        objs++;
+        if (isLegacyObjLike(it)) legacy++;
+        if (isSegmentLike(it)) segs++;
+        if (isRecordLike(it)) recs++;
+      }
+      if (keyName === 'timelineObjects' || (legacy && legacy >= objs)) return { segments: convertTimelineObjects(flat), label: 'timelineObjects' };
+      if (recs && !segs) {
+        var rl = 'locations(기록)';
+        if (!keyName) rl = 'locations(배열)';
+        else if (keyName === 'locations') rl = 'locations(Records.json)';
+        else rl = safeKey(keyName) + '(기록)';
+        return { segments: convertRecordsLocations(flat), label: rl };
+      }
+      if (segs) {
+        var lab;
+        if (!keyName) lab = '세그먼트(배열)';
+        else if (keyName === 'semanticSegments') lab = 'semanticSegments';
+        else lab = safeKey(keyName) + '(배열)';
+        return { segments: flat, label: lab };
+      }
+      return null;
+    }
+    function fromObject(o, depth) {
+      if (!o || typeof o !== 'object' || Array.isArray(o) || depth > 4) return null;
+      for (var i = 0; i < KEYS.length; i++) {
+        var k = KEYS[i];
+        if (!Object.prototype.hasOwnProperty.call(o, k) || o[k] == null) continue;
+        var val = o[k], r = null;
+        if (Array.isArray(val)) r = fromArray(val, k, depth + 1);
+        else if (typeof val === 'object') r = fromObject(val, depth + 1);
+        if (r) return r;
+      }
+      // 키 이름이 무엇이든 안에 타임라인 형태가 있으면 받아준다(얕은 깊이에서만)
+      if (depth === 0) {
+        var ks = Object.keys(o);
+        for (var j = 0; j < ks.length && j < 12; j++) {
+          var v = o[ks[j]];
+          if (Array.isArray(v)) { var r2 = fromArray(v, null, depth + 1); if (r2) return r2; }
+          else if (v && typeof v === 'object') { var r3 = fromObject(v, depth + 1); if (r3) return r3; }
+        }
+      }
+      return null;
+    }
+    var res = null;
+    if (Array.isArray(full)) res = fromArray(full, null, 0);
+    else if (full && typeof full === 'object') res = fromObject(full, 0);
+    if (res) return res;
+    if (emptyHit) return { empty: true, label: emptyHit.label };
+    return null;
+  }
+
+  function timelineEmptyError(label, diag) {
+    var e = new Error('빈 타임라인 파일이에요 — 기록 0개 · ' + label + ' · ' + diag + ' — Google 지도 앱에서 타임라인이 켜져 있고 기록이 보이는 아이폰에서 다시 내보내 주세요');
+    e.timelineEmpty = true;
+    return e;
+  }
+
+  function parseTimelineText(text, meta) {
+    meta = meta || {};
+    var rawLen = text ? text.length : 0;
+    if (!text || !text.replace(/[\s\uFEFF\u200B\u200C\u200D\u2060\u0000]+/g, '')) {
+      var e0 = new Error('파일이 비어 있어요 · 파일 ' + describeBytes(meta.fileBytes != null ? meta.fileBytes : rawLen));
+      e0.timelineEmpty = true; throw e0;
+    }
+    // BOM·제로폭 문자·앞쪽 제어문자 제거 (제어문자는 문자열 안이 아니라 파일 앞뒤에만 있을 수 있는 형태)
+    text = text.replace(/^[\uFEFF\u200B\u200C\u200D\u2060\u0000-\u0008\u000B\u000C\u000E-\u001F\s]+/, '');
+    text = text.replace(/[\uFEFF\u200B\u200C\u200D\u2060\u0000-\u001F\s]+$/, '');
     var segText = null, profileObj = null;
     var head = text.slice(0, 64);
     if (head.charAt(0) === '{') segText = extractBlock(text, 'semanticSegments');
     var profText = text.indexOf('"userLocationProfile"') >= 0 ? extractBlock(text, 'userLocationProfile') : null;
     if (profText) { try { profileObj = JSON.parse(profText); } catch (e) { profileObj = null; } }
     if (segText) {
-      var segs;
-      try { segs = JSON.parse(segText); } catch (e) { throw new Error('semanticSegments 블록을 읽지 못했어요'); }
-      if (!Array.isArray(segs)) throw new Error('semanticSegments 형식이 아니에요');
-      return { segments: segs, frequent: extractFrequent(profileObj), shape: 'semanticSegments ' + segs.length + '개', label: 'semanticSegments' };
-    }
-    // 형식이 다르면 전체 JSON.parse로 안전하게 (아이폰 location-history.json은 최상위가 배열)
-    var full;
-    try { full = JSON.parse(text); } catch (e) { throw new Error('JSON 파일이 아니에요'); }
-    var shape = describeJsonShape(full);
-    var s2 = null, label = '', shapeLog = '';
-    if (Array.isArray(full)) {
-      // 아이폰 Google 지도 location-history.json: 최상위 배열 [{ startTime, endTime, visit|activity|timelinePath }]
-      // (드물게 최상위 배열에 Records.json처럼 latitudeE7 항목만 있는 경우도 받아준다)
-      if (full.length && full[0] && typeof full[0] === 'object' && !full[0].visit && !full[0].activity && !full[0].timelinePath && (full[0].latitudeE7 != null || full[0].longitudeE7 != null)) {
-        s2 = convertRecordsLocations(full); label = 'locations(배열)';
-      } else {
-        s2 = full; label = '세그먼트(배열)';
+      var segs = null;
+      try { segs = JSON.parse(segText); } catch (e) { segs = null; }
+      if (Array.isArray(segs)) {
+        if (!segs.length) throw timelineEmptyError('semanticSegments 0개', (meta.fileBytes != null ? '파일 ' + describeBytes(meta.fileBytes) + ' · ' : '') + (meta.enc ? '인코딩:' + meta.enc + ' · ' : '') + '파싱:정상');
+        return { segments: segs, frequent: extractFrequent(profileObj), shape: 'semanticSegments ' + segs.length.toLocaleString('en-US') + '개', label: 'semanticSegments' };
       }
-    } else if (full && Array.isArray(full.semanticSegments)) {
-      s2 = full.semanticSegments; label = 'semanticSegments';
-    } else if (full && Array.isArray(full.timelineObjects)) {
-      s2 = convertTimelineObjects(full.timelineObjects); label = 'timelineObjects';
-    } else if (full && Array.isArray(full.locations)) {
-      s2 = convertRecordsLocations(full.locations); label = 'locations(Records.json)';
+      // 블록을 못 읽으면 아래 전체 JSON.parse로 넘어간다
     }
-    if (!Array.isArray(s2)) throw new Error('semanticSegments를 찾지 못했어요 · ' + shape);
+    var pj = parseJsonLoose(text);
+    if (!pj.ok) {
+      var firstCh = text ? text.charCodeAt(0) : 0;
+      var dgFail = (meta.fileBytes != null ? '파일 ' + describeBytes(meta.fileBytes) + ' · ' : '') + '루트:텍스트 · 첫문자:0x' + firstCh.toString(16).toUpperCase() + (meta.enc ? ' · 인코딩:' + meta.enc : '') + ' · 파싱:실패';
+      throw new Error('JSON 파일이 아니에요 · ' + dgFail);
+    }
+    var full = pj.value;
+    var diag = jsonDiag(full, meta, '정상');
+    var resolved = resolveTimelineRoot(full);
+    if (resolved && resolved.empty) throw timelineEmptyError(resolved.label, diag);
+    if (!resolved || !Array.isArray(resolved.segments)) {
+      var e1 = new Error('타임라인 기록을 찾지 못했어요 · ' + diag);
+      e1.detailed = true; // 일반 안내 문구(파일 종류 확인) 대신 진단을 그대로 보여준다
+      throw e1;
+    }
+    var s2 = resolved.segments;
+    if (!s2.length) throw timelineEmptyError(resolved.label, diag);
     var prof2 = full && full.userLocationProfile ? full.userLocationProfile : profileObj;
-    shapeLog = label + ' ' + s2.length.toLocaleString('en-US') + '개';
-    return { segments: s2, frequent: extractFrequent(prof2), shape: shapeLog, label: label, jsonShape: shape };
+    return { segments: s2, frequent: extractFrequent(prof2), shape: resolved.label + ' ' + s2.length.toLocaleString('en-US') + '개', label: resolved.label, jsonShape: describeJsonShape(full), diag: diag };
   }
 
   function buildDataset(parsed, onProgress) {
@@ -512,42 +727,50 @@
         for (; i < end; i++) {
           var s = segs[i];
           if (!s || typeof s !== 'object') continue;
-          var st = toMs(s.startTime), en = toMs(s.endTime);
+          var st = segTimeMs(s, 'start'), en = segTimeMs(s, 'end');
           if (!isFinite(st)) continue;
           if (!isFinite(en) || en < st) en = st;
           if (s.activity) {
             var ac = s.activity;
             var tc = ac.topCandidate || {};
             // v24: 아이폰은 ac.start="geo:lat,lng", 안드로이드는 ac.start={latLng:"lat°, lng°"} — parseGeo가 둘 다 읽는다
-            var a = parseGeo(ac.start), b = parseGeo(ac.end);
+            // v30: startLocation/endLocation(구형) · geo:/공백/파라미터 변형도 같은 파서로
+            var a = parseGeo(ac.start != null ? ac.start : ac.startLocation), b = parseGeo(ac.end != null ? ac.end : ac.endLocation);
             if (!a && !b) continue;
             if (!a) a = b; if (!b) b = a;
+            var rawType = (tc.type != null && tc.type !== '') ? tc.type : (ac.activityType != null ? ac.activityType : 'UNKNOWN');
+            var rawDist = (typeof ac.distanceMeters === 'number') ? ac.distanceMeters : parseFloat(String(ac.distanceMeters == null ? '' : ac.distanceMeters).replace(/,/g, ''));
             rawActs.push({
-              type: tc.type || 'UNKNOWN', mode: modeOf(tc.type || 'UNKNOWN'),
-              t0: st, t1: en, dist: +ac.distanceMeters > 0 ? +ac.distanceMeters : 0,
+              type: normType(rawType), mode: modeOf(rawType),
+              t0: st, t1: en, dist: rawDist > 0 ? rawDist : 0,
               a: a, b: b
             });
           } else if (s.visit) {
-            var vc = (s.visit && s.visit.topCandidate) || {};
-            var vl = parseGeo(vc.placeLocation);
+            var vObj = s.visit || {};
+            var vc = vObj.topCandidate || {};
+            var vl = parseGeo(vc.placeLocation != null ? vc.placeLocation : (vc.location != null ? vc.location : (vObj.placeLocation != null ? vObj.placeLocation : vObj.location)));
             if (!vl) continue;
+            var vName = typeof vc.name === 'string' ? vc.name.trim() : (typeof vc.placeName === 'string' ? vc.placeName.trim() : (typeof vObj.name === 'string' ? vObj.name.trim() : ''));
             rawVisits.push({
               t0: st, t1: en, lat: vl[0], lng: vl[1],
-              sem: vc.semanticType || 'UNKNOWN', name: typeof vc.name === 'string' ? vc.name.trim() : '',
-              pid: vc.placeId || vc.placeID || ''
+              sem: vc.semanticType || vObj.semanticType || 'UNKNOWN', name: vName,
+              pid: vc.placeId || vc.placeID || vObj.placeId || vObj.placeID || ''
             });
           } else if (s.timelinePath && s.timelinePath.length) {
             var arr = s.timelinePath, pts = [];
             for (var j = 0; j < arr.length; j++) {
               var it = arr[j];
-              var ll = parseGeo(it && it.point);
+              var ll = parseGeo(it && (it.point != null ? it.point : it));
               if (!ll) continue;
-              // 안드로이드 Timeline.json은 time(ISO), 아이폰 location-history.json은
-              // durationMinutesOffsetFromStartTime(시작 + 분)으로 점 시각을 줄 수 있다
+              // 안드로이드 Timeline.json은 time(ISO·epoch), 아이폰 location-history.json은
+              // durationMinutesOffsetFromStartTime(시작 + 분, 문자열/숫자)으로 점 시각을 줄 수 있다
               var tt = toMs(it && it.time);
-              if (!isFinite(tt) && it.durationMinutesOffsetFromStartTime != null) {
-                var offMin = parseFloat(it.durationMinutesOffsetFromStartTime);
-                if (isFinite(offMin)) tt = st + offMin * 60000;
+              if (!isFinite(tt)) {
+                var dm = it ? (it.durationMinutesOffsetFromStartTime != null ? it.durationMinutesOffsetFromStartTime : it.minutesOffsetFromStartTime) : null;
+                if (dm != null) {
+                  var offMin = parseFloat(String(dm).replace(/[^\d.+\-]/g, ''));
+                  if (isFinite(offMin)) tt = st + offMin * 60000;
+                }
               }
               if (!isFinite(tt)) continue;
               pts.push({ t: tt, lat: ll[0], lng: ll[1] });
@@ -2989,6 +3212,28 @@
       } catch (e) { reject(new Error('파일을 읽지 못했어요')); }
     });
   }
+  // v30: UTF-16/BOM 파일 대비 — ArrayBuffer를 보고 인코딩을 판별해 디코딩한다(텍스트가 깨졌을 때만 사용)
+  function decodeTimelineBuffer(buf) {
+    var u8 = new Uint8Array(buf);
+    var enc = 'utf-8';
+    if (u8.length >= 2 && u8[0] === 0xFF && u8[1] === 0xFE) enc = 'utf-16le';
+    else if (u8.length >= 2 && u8[0] === 0xFE && u8[1] === 0xFF) enc = 'utf-16be';
+    var text;
+    if (typeof TextDecoder === 'function') text = new TextDecoder(enc).decode(u8);
+    else { text = ''; for (var i = 0; i < u8.length; i++) text += String.fromCharCode(u8[i]); enc = 'binary'; }
+    return { text: text, enc: enc };
+  }
+  function readFileArrayBuffer(file) {
+    return new Promise(function (resolve, reject) {
+      try {
+        var fr = new FileReader();
+        fr.onload = function () { resolve(fr.result); };
+        fr.onerror = function () { reject(new Error('파일을 읽지 못했어요')); };
+        fr.onabort = function () { reject(new Error('파일 읽기가 중단됐어요')); };
+        fr.readAsArrayBuffer(file);
+      } catch (e) { reject(new Error('파일을 읽지 못했어요')); }
+    });
+  }
 
   function processTimelineText(text, meta, seq) {
     if (seq === undefined) seq = ++loadSeq;
@@ -2997,7 +3242,7 @@
       showProgress(true, 0.06, 'Timeline.json 구조 찾는 중…');
       await nextFrame();
       if (seq !== loadSeq) return 0;
-      var parsed = parseTimelineText(text);
+      var parsed = parseTimelineText(text, meta);
       showProgress(true, 0.3, (parsed.label && parsed.label !== 'semanticSegments' ? parsed.label : 'semanticSegments') + ' ' + parsed.segments.length.toLocaleString('en-US') + '개 발견 · rawSignals는 건너뜁니다');
       await nextFrame();
       if (seq !== loadSeq) return 0;
@@ -3027,6 +3272,12 @@
       toast('500MB가 넘는 파일은 열 수 없어요');
       return;
     }
+    // v30: 0바이트 파일 — 아이클라우드에서 아직 다운로드되지 않았거나 빈 내보내기
+    if (file.size === 0) {
+      setUploadNote('err', '⚠ 파일이 0 B예요 — 파일이 아직 다운로드되지 않았거나(아이클라우드 구름 아이콘) 내보내기가 비어 있어요 · 파일 앱에서 한 번 열어 다운로드한 뒤 다시 선택해 주세요');
+      toast('0 B 빈 파일이에요');
+      return;
+    }
     stopPlayback();
     (async function () {
       try {
@@ -3037,7 +3288,17 @@
         await nextFrame();
         var text = await readFileText(file);
         if (seq !== loadSeq) return;
-        var ms = await processTimelineText(text, { source: 'file', fileName: file.name || 'Timeline.json', fileBytes: file.size }, seq);
+        var enc = 'UTF-8';
+        // UTF-16 등으로 저장된 파일은 UTF-8로 읽으면 글자 사이에 NUL(\u0000)이 끼어 깨진다 → BOM을 보고 다시 디코딩
+        var nulCount = (text.match(/\u0000/g) || []).length;
+        if (nulCount > 0 && nulCount * 4 >= Math.min(text.length, 4000)) {
+          try {
+            var dec = decodeTimelineBuffer(await readFileArrayBuffer(file));
+            if (dec && dec.text && (dec.text.match(/\u0000/g) || []).length < nulCount) { text = dec.text; enc = dec.enc.toUpperCase(); }
+          } catch (eDec) {}
+        }
+        if (seq !== loadSeq) return;
+        var ms = await processTimelineText(text, { source: 'file', fileName: file.name || 'Timeline.json', fileBytes: file.size, enc: enc }, seq);
         if (seq !== loadSeq) return;
         var d = state.data;
         var ok = '✓ 분석 완료 · 활동 ' + d.activities.length.toLocaleString() + '건 · 방문 ' + d.visits.length.toLocaleString() + '회 · ' + Math.round(ms) + ' ms — 파일은 브라우저 밖으로 나가지 않았어요';
@@ -3057,7 +3318,8 @@
         if (window.console) console.warn('Timeline parse failed', err);
         showProgress(false);
         var msg = err && err.message ? String(err.message).slice(0, 300) : '알 수 없는 오류';
-        setUploadNote('err', '⚠ ' + msg + ' — Google 지도 타임라인/기록 JSON(Timeline.json · 아이폰 location-history.json)인지 확인해 주세요.');
+        if (err && (err.timelineEmpty || err.detailed)) setUploadNote('err', '⚠ ' + msg);
+        else setUploadNote('err', '⚠ ' + msg + ' — Google 지도 타임라인/기록 JSON(Timeline.json · 아이폰 location-history.json)인지 확인해 주세요.');
         toast('업로드 실패 · ' + msg);
       }
     })();
@@ -5450,7 +5712,16 @@
         hidden: (d.clusters || []).filter(function (c) { return isClusterHidden(c); }).length
       };
     },
-    loadText: function (text, name) { return processTimelineText(text, { source: 'file', fileName: name || 'inline.json', fileBytes: text.length }, ++loadSeq); },
+    loadText: function (text, name) { return processTimelineText(text, { source: 'file', fileName: name || 'inline.json', fileBytes: text.length, enc: 'UTF-8' }, ++loadSeq); },
+    // v30: 파서 단위 검사용 — 상태를 바꾸지 않고 파싱 결과/진단 문자열만 돌려준다
+    parse: function (text, meta) {
+      try {
+        var r = parseTimelineText(text, meta || {});
+        return { ok: true, segments: r.segments.length, label: r.label, shape: r.shape, diag: r.diag || '', frequent: (r.frequent || []).length };
+      } catch (e) {
+        return { ok: false, message: e && e.message ? e.message : String(e), timelineEmpty: !!(e && e.timelineEmpty), detailed: !!(e && e.detailed) };
+      }
+    },
     loadDemo: loadDemo,
     focusCluster: focusCluster,
     // v22: 공유 이미지 카드 · 15초 릴스 훅 (검사용)
